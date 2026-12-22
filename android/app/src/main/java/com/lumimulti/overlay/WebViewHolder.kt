@@ -475,6 +475,258 @@ object WebViewHolder {
         })();
     """.trimIndent()
 
+    /**
+     * ตัวแปลง CSS สำรองสำหรับ Android System WebView รุ่นเก่า (Chromium < 104)
+     * ทำงานเฉพาะเมื่อเบราว์เซอร์ไม่รองรับ @layer, inset หรือ @media range เท่านั้น
+     * บน WebView รุ่นใหม่ (Chrome 104+) จะจบการทำงานทันทีโดยไม่แตะหน้าเว็บ
+     */
+    private val COMPAT_CSS_JS = """
+        (function() {
+          if (window.__lumiCssCompatDone) return;
+          window.__lumiCssCompatDone = true;
+
+          function supportsAtLayer() {
+            try {
+              var st = document.createElement('style');
+              st.textContent = '@layer __lumi_t { .__lumi_layer_probe__ { z-index: 4321; } }';
+              var probe = document.createElement('div');
+              probe.className = '__lumi_layer_probe__';
+              probe.style.position = 'fixed';
+              probe.style.top = '-9999px';
+              probe.style.visibility = 'hidden';
+              var head = document.head || document.documentElement;
+              var body = document.body || document.documentElement;
+              head.appendChild(st);
+              body.appendChild(probe);
+              var ok = window.getComputedStyle(probe).zIndex === '4321';
+              st.remove();
+              probe.remove();
+              return ok;
+            } catch (e) {
+              return true;
+            }
+          }
+
+          var hasLayer = supportsAtLayer();
+          var hasInset = !!(window.CSS && CSS.supports && CSS.supports('inset', '0'));
+          var hasMediaRange = false;
+          try {
+            hasMediaRange = !!(window.matchMedia && window.matchMedia('(width >= 0px)').matches);
+          } catch (e) {
+            hasMediaRange = true;
+          }
+
+          if (hasLayer && hasInset && hasMediaRange) {
+            return;
+          }
+
+          function unwrapAtLayers(css) {
+            var out = '';
+            var i = 0;
+            var n = css.length;
+            while (i < n) {
+              var ch = css[i];
+              if (ch === '/' && css[i + 1] === '*') {
+                var endC = css.indexOf('*/', i + 2);
+                if (endC === -1) { out += css.slice(i); break; }
+                out += css.slice(i, endC + 2);
+                i = endC + 2;
+                continue;
+              }
+              if (ch === '"' || ch === "'") {
+                var q = ch;
+                var j = i + 1;
+                while (j < n && (css[j] !== q || css[j - 1] === '\\')) j++;
+                out += css.slice(i, j + 1);
+                i = j + 1;
+                continue;
+              }
+              if (css.slice(i, i + 6) === '@layer' && (i + 6 >= n || /[\s,{]/.test(css[i + 6]))) {
+                var k = i + 6;
+                while (k < n && css[k] !== '{' && css[k] !== ';') k++;
+                if (k >= n) break;
+                if (css[k] === ';') {
+                  i = k + 1;
+                  continue;
+                }
+                var depth = 1;
+                var p = k + 1;
+                while (p < n && depth > 0) {
+                  if (css[p] === '/' && css[p + 1] === '*') {
+                    var ec = css.indexOf('*/', p + 2);
+                    p = ec === -1 ? n : ec + 2;
+                    continue;
+                  }
+                  if (css[p] === '"' || css[p] === "'") {
+                    var qq = css[p++];
+                    while (p < n && (css[p] !== qq || css[p - 1] === '\\')) p++;
+                    p++;
+                    continue;
+                  }
+                  if (css[p] === '{') depth++;
+                  else if (css[p] === '}') depth--;
+                  p++;
+                }
+                out += unwrapAtLayers(css.slice(k + 1, p - 1)) + '\n';
+                i = p;
+                continue;
+              }
+              out += ch;
+              i++;
+            }
+            return out;
+          }
+
+          function expandInset(css) {
+            return css.replace(/([;{\s])inset\s*:\s*([^;{}!]+)(!important)?/g, function(full, pre, val, imp) {
+              var parts = val.trim().split(/\s+/);
+              var sfx = imp ? ' !important' : '';
+              if (parts.length === 1) {
+                var a = parts[0];
+                return pre + 'top:' + a + sfx + ';right:' + a + sfx + ';bottom:' + a + sfx + ';left:' + a + sfx;
+              }
+              if (parts.length === 2) {
+                return pre + 'top:' + parts[0] + sfx + ';right:' + parts[1] + sfx + ';bottom:' + parts[0] + sfx + ';left:' + parts[1] + sfx;
+              }
+              if (parts.length === 3) {
+                return pre + 'top:' + parts[0] + sfx + ';right:' + parts[1] + sfx + ';bottom:' + parts[2] + sfx + ';left:' + parts[1] + sfx;
+              }
+              if (parts.length === 4) {
+                return pre + 'top:' + parts[0] + sfx + ';right:' + parts[1] + sfx + ';bottom:' + parts[2] + sfx + ';left:' + parts[3] + sfx;
+              }
+              return full;
+            }).replace(/([;{\s])inset-inline\s*:\s*([^;{}!]+)(!important)?/g, function(full, pre, val, imp) {
+              var parts = val.trim().split(/\s+/);
+              var sfx = imp ? ' !important' : '';
+              var l = parts[0];
+              var r = parts.length > 1 ? parts[1] : l;
+              return pre + 'left:' + l + sfx + ';right:' + r + sfx;
+            }).replace(/([;{\s])inset-block\s*:\s*([^;{}!]+)(!important)?/g, function(full, pre, val, imp) {
+              var parts = val.trim().split(/\s+/);
+              var sfx = imp ? ' !important' : '';
+              var t = parts[0];
+              var b = parts.length > 1 ? parts[1] : t;
+              return pre + 'top:' + t + sfx + ';bottom:' + b + sfx;
+            });
+          }
+
+          function convertMediaRanges(css) {
+            return css
+              .replace(/\(\s*width\s*>=\s*([^)]+)\)/g, '(min-width: ' + String.fromCharCode(36) + '1)')
+              .replace(/\(\s*width\s*<=\s*([^)]+)\)/g, '(max-width: ' + String.fromCharCode(36) + '1)')
+              .replace(/\(\s*height\s*>=\s*([^)]+)\)/g, '(min-height: ' + String.fromCharCode(36) + '1)')
+              .replace(/\(\s*height\s*<=\s*([^)]+)\)/g, '(max-height: ' + String.fromCharCode(36) + '1)');
+          }
+
+          function transformCss(css) {
+            var next = css;
+            if (!hasLayer && next.indexOf('@layer') !== -1) {
+              next = unwrapAtLayers(next);
+            }
+            if (!hasInset && next.indexOf('inset') !== -1) {
+              next = expandInset(next);
+            }
+            if (!hasMediaRange && (next.indexOf('width >=') !== -1 || next.indexOf('width <=') !== -1)) {
+              next = convertMediaRanges(next);
+            }
+            return next;
+          }
+
+          var processed = new Set();
+
+          function patchInlineStyles() {
+            var styles = document.querySelectorAll('style:not([data-lumi-css-fix])');
+            for (var i = 0; i < styles.length; i++) {
+              var el = styles[i];
+              if (processed.has(el)) continue;
+              processed.add(el);
+              var txt = el.textContent || '';
+              var fixed = transformCss(txt);
+              if (fixed !== txt) {
+                el.textContent = fixed;
+              }
+            }
+          }
+
+          function patchLink(link) {
+            var href = link.href || '';
+            if (!href || processed.has(href)) return;
+            if (href.indexOf(window.location.origin) !== 0 && href.charAt(0) !== '/') return;
+            processed.add(href);
+            fetch(href, { credentials: 'same-origin' }).then(function(res) {
+              if (!res.ok) return null;
+              return res.text();
+            }).then(function(css) {
+              if (!css) return;
+              var fixed = transformCss(css);
+              if (fixed !== css) {
+                var st = document.createElement('style');
+                st.setAttribute('data-lumi-css-fix', '1');
+                st.textContent = fixed;
+                if (link.parentNode) {
+                  link.parentNode.insertBefore(st, link.nextSibling);
+                } else {
+                  (document.head || document.documentElement).appendChild(st);
+                }
+              }
+            }).catch(function() {});
+          }
+
+          function scanAll() {
+            patchInlineStyles();
+            var links = document.querySelectorAll('link[rel="stylesheet"]');
+            for (var i = 0; i < links.length; i++) {
+              patchLink(links[i]);
+            }
+          }
+
+          scanAll();
+          if (typeof MutationObserver !== 'undefined') {
+            var mo = new MutationObserver(function(mutations) {
+              for (var i = 0; i < mutations.length; i++) {
+                var added = mutations[i].addedNodes;
+                for (var j = 0; j < added.length; j++) {
+                  var node = added[j];
+                  if (!node || node.nodeType !== 1) continue;
+                  if (node.tagName === 'LINK' && (node.rel || '').toLowerCase() === 'stylesheet') {
+                    patchLink(node);
+                  } else if (node.tagName === 'STYLE' && !node.hasAttribute('data-lumi-css-fix')) {
+                    patchInlineStyles();
+                  }
+                }
+              }
+            });
+            mo.observe(document.documentElement, { childList: true, subtree: true });
+          }
+        })();
+    """.trimIndent()
+
+    data class WebViewEngineInfo(
+        val packageName: String,
+        val versionName: String,
+        val chromeMajor: Int
+    ) {
+        val isOutdatedForModernGame: Boolean
+            get() = chromeMajor in 1..111
+    }
+
+    @Volatile
+    private var cachedChromeVersion: String = ""
+
+    fun getWebViewEngineInfo(context: Context): WebViewEngineInfo {
+        val pkg = try {
+            WebViewCompat.getCurrentWebViewPackage(context)
+        } catch (_: Exception) {
+            null
+        }
+        val pkgName = pkg?.packageName ?: "com.google.android.webview"
+        val verName = pkg?.versionName?.ifBlank { cachedChromeVersion } ?: cachedChromeVersion
+        val major = Regex("(\\d+)\\.").find(verName)?.groupValues?.get(1)?.toIntOrNull()
+            ?: Regex("Chrome/(\\d+)").find(cachedChromeVersion)?.groupValues?.get(1)?.toIntOrNull()
+            ?: 0
+        return WebViewEngineInfo(pkgName, verName.ifBlank { "ไม่ทราบเวอร์ชัน" }, major)
+    }
+
     private fun log(tag: String, message: String) {
         val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         synchronized(diagnosticLogs) {
@@ -990,6 +1242,7 @@ object WebViewHolder {
             // บันทึกเวอร์ชัน WebView เพื่อช่วยตรวจสอบถ้ายังพบ API ไม่รองรับ
             val chromeMatch = Regex("Chrome/([\\d.]+)").find(settings.userAgentString ?: "")
             if (chromeMatch != null) {
+                cachedChromeVersion = chromeMatch.groupValues[1]
                 log(meta.name, "WebView Engine: Chrome ${chromeMatch.groupValues[1]}")
             }
 
@@ -1010,8 +1263,10 @@ object WebViewHolder {
                 override fun onPageFinished(webView: WebView?, url: String?) {
                     super.onPageFinished(webView, url)
                     log(meta.name, "โหลดหน้าเสร็จ: $url")
-                    // ใช้ Eco Mode เฉพาะตอนที่หน้านี้ไปอยู่เบื้องหลังจริง ๆ เท่านั้น (ไม่รบกวนการโหลดตอนอยู่หน้าจอหลัก!)
                     webView?.let {
+                        // ตัวแปลง CSS สำรอง (ทำงานเฉพาะ WebView เก่ากว่า Chrome 104)
+                        it.evaluateJavascript(COMPAT_CSS_JS, null)
+                        // ใช้ Eco Mode เฉพาะตอนที่หน้านี้ไปอยู่เบื้องหลังจริง ๆ เท่านั้น (ไม่รบกวนการโหลดตอนอยู่หน้าจอหลัก!)
                         val isBg = meta.id != activeInstanceId || FloatingBubbleService.isRunning
                         if (isBg) {
                             applyEcoToWebView(it, isBackground = true)

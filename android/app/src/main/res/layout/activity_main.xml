@@ -64,8 +64,19 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:layout_marginBottom="8dp"
                     android:text="RAM --GB · แนะนำ 2–3 จอ"
+                    android:textColor="#94A3B8"
+                    android:textSize="10.5sp" />
+
+                <TextView
+                    android:id="@+id/txt_webview_version"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:layout_marginBottom="8dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:text="WebView: กำลังตรวจสอบ..."
                     android:textColor="#94A3B8"
                     android:textSize="10.5sp" />
 
@@ -263,6 +274,19 @@
                     android:gravity="center"
                     android:text="ดู Log โหลดเกม"
                     android:textColor="#94A3B8"
+                    android:textSize="11.5sp" />
+
+                <TextView
+                    android:id="@+id/btn_action_update_webview"
+                    android:layout_width="match_parent"
+                    android:layout_height="36dp"
+                    android:layout_marginTop="6dp"
+                    android:background="@drawable/bg_menu_btn_secondary"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="ตรวจสอบ / อัปเดต WebView"
+                    android:textColor="#FDE68A"
                     android:textSize="11.5sp" />
 
             </LinearLayout>

@@ -44,6 +44,7 @@ open class MainActivity : AppCompatActivity() {
         private const val PREFS_NAME = "lumimulti_ui_prefs"
         private const val KEY_BUBBLE_X = "menu_bubble_x"
         private const val KEY_BUBBLE_Y = "menu_bubble_y"
+        private const val KEY_HIDE_WEBVIEW_WARN = "hide_webview_outdated_warn"
     }
 
     private lateinit var webContainer: FrameLayout
@@ -54,6 +55,7 @@ open class MainActivity : AppCompatActivity() {
     private lateinit var menuPanel: LinearLayout
     private lateinit var menuHeaderSubtitle: TextView
     private lateinit var ramHintText: TextView
+    private lateinit var webViewVersionText: TextView
     private lateinit var instancesListContainer: LinearLayout
 
     private lateinit var btnFpsFull: TextView
@@ -67,6 +69,7 @@ open class MainActivity : AppCompatActivity() {
     private var isMenuOpen = false
     private var movingToService = false
     private var warnedNoMultiProfile = false
+    private var checkedWebViewWarning = false
     private var currentSlotNum = 1
 
     private val slotCommandReceiver = object : BroadcastReceiver() {
@@ -149,6 +152,7 @@ open class MainActivity : AppCompatActivity() {
         menuPanel = findViewById(R.id.menu_panel)
         menuHeaderSubtitle = findViewById(R.id.txt_menu_subtitle)
         ramHintText = findViewById(R.id.txt_ram_hint)
+        webViewVersionText = findViewById(R.id.txt_webview_version)
         instancesListContainer = findViewById(R.id.instances_list_container)
 
         btnFpsFull = findViewById(R.id.btn_fps_full)
@@ -330,6 +334,93 @@ open class MainActivity : AppCompatActivity() {
             closeMenu()
             showDiagnosticLogDialog()
         }
+
+        findViewById<TextView>(R.id.btn_action_update_webview).setOnClickListener {
+            closeMenu()
+            showWebViewUpdateDialog(allowSilence = false)
+        }
+
+        webViewVersionText.setOnClickListener {
+            closeMenu()
+            showWebViewUpdateDialog(allowSilence = false)
+        }
+    }
+
+    private fun openPlayStorePackage(packageName: String) {
+        try {
+            startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName")).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+            )
+        } catch (_: Exception) {
+            try {
+                startActivity(
+                    Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://play.google.com/store/apps/details?id=$packageName")
+                    ).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
+                )
+            } catch (_: Exception) {
+                Toast.makeText(this, "ไม่พบแอป Play Store หรือเบราว์เซอร์ในเครื่อง", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun openSystemWebViewSettings() {
+        try {
+            startActivity(Intent("android.settings.WEBVIEW_SETTINGS"))
+        } catch (_: Exception) {
+            openPlayStorePackage("com.android.chrome")
+        }
+    }
+
+    private fun showWebViewUpdateDialog(allowSilence: Boolean) {
+        val info = WebViewHolder.getWebViewEngineInfo(applicationContext)
+        val statusTitle = if (info.isOutdatedForModernGame) {
+            "⚠ WebView ของเครื่องเก่าเกินไป (Chrome ${info.chromeMajor})"
+        } else {
+            "สถานะ Android System WebView"
+        }
+        val msg = buildString {
+            append("เอนจินปัจจุบัน: ${info.versionName}\n")
+            append("แพ็กเกจ: ${info.packageName}\n\n")
+            if (info.isOutdatedForModernGame) {
+                append("อาการที่เกิดจาก WebView ต่ำกว่า Chrome 112:\n")
+                append("• UI ในเกมเพี้ยน / ช่องไอเทมยืดหรือซ้อนกัน\n")
+                append("• แสงเอฟเฟกต์สกิลแดงกลมๆ แสดงผลผิดขนาดบังจอ\n\n")
+                append("วิธีแก้ถาวร:\n")
+                append("1) กดปุ่ม 'อัปเดต WebView' ด้านล่าง (ลิงก์ตรงไปยัง Android System WebView ตัวหลักของ Google ไม่ใช่ Dev/Canary)\n")
+                append("2) หาก Play Store ไม่มีปุ่มอัปเดต ให้กด 'ตั้งค่า WebView' หรืออัปเดต Google Chrome แล้วเลือกใช้ในเมนูตั้งค่า WebView ระบบ\n")
+                append("3) หากบนเครื่อง/Emulator มีเฉพาะ Dev สามารถติดตั้ง Android System WebView Dev ของ Google แล้วเลือกใช้งานได้เช่นกัน")
+            } else {
+                append("เวอร์ชันปัจจุบันรองรับ CSS, WebGL และเอฟเฟกต์เกมสมัยใหม่ได้ปกติแล้วครับ")
+            }
+        }
+
+        val builder = AlertDialog.Builder(this)
+            .setTitle(statusTitle)
+            .setMessage(msg)
+            .setPositiveButton("อัปเดต WebView") { _, _ ->
+                openPlayStorePackage("com.google.android.webview")
+            }
+            .setNeutralButton("ตั้งค่า WebView") { _, _ ->
+                openSystemWebViewSettings()
+            }
+
+        if (allowSilence) {
+            builder.setNegativeButton("ไม่ต้องเตือนอีก") { _, _ ->
+                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_HIDE_WEBVIEW_WARN, true)
+                    .apply()
+            }
+        } else {
+            builder.setNegativeButton("ปิด", null)
+        }
+        builder.show()
     }
 
     private fun showDiagnosticLogDialog() {
@@ -643,6 +734,29 @@ open class MainActivity : AppCompatActivity() {
             if (awakeCount > rec.maxRecommended) Color.parseColor("#FDE68A")
             else Color.parseColor("#94A3B8")
         )
+
+        val info = WebViewHolder.getWebViewEngineInfo(applicationContext)
+        if (info.isOutdatedForModernGame) {
+            webViewVersionText.text = "⚠ WebView: Chrome ${info.chromeMajor} (เก่า · แตะเพื่ออัปเดต)"
+            webViewVersionText.setTextColor(Color.parseColor("#FCD34D"))
+        } else {
+            val label = if (info.chromeMajor > 0) "Chrome ${info.chromeMajor}" else info.versionName
+            webViewVersionText.text = "WebView: $label (ปกติ)"
+            webViewVersionText.setTextColor(Color.parseColor("#7DD3FC"))
+        }
+
+        if (!checkedWebViewWarning && currentSlotNum == 1 && info.isOutdatedForModernGame) {
+            checkedWebViewWarning = true
+            val silenced = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_HIDE_WEBVIEW_WARN, false)
+            if (!silenced) {
+                webContainer.post {
+                    if (!isFinishing && !isDestroyed) {
+                        showWebViewUpdateDialog(allowSilence = true)
+                    }
+                }
+            }
+        }
     }
 
     private fun toggleMenu() {
