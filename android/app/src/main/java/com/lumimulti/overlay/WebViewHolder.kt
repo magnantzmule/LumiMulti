@@ -5,6 +5,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.MutableContextWrapper
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Build
 import android.view.View
 import android.view.ViewGroup
@@ -61,7 +62,7 @@ data class RamRecommendation(
 object WebViewHolder {
 
     const val TARGET_URL = "https://lumivaraonline.com/"
-    private const val DEFAULT_PROFILE_NAME = "Default"
+    const val DEFAULT_PROFILE_NAME = "Default"
     private const val PREFS_NAME = "lumimulti_instances_prefs"
     private const val KEY_INSTANCES_JSON = "instances_json"
     private const val KEY_ACTIVE_ID = "active_instance_id"
@@ -502,6 +503,18 @@ object WebViewHolder {
     fun isMultiProfileSupported(): Boolean =
         WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
 
+    fun isProcessIsolationMode(): Boolean =
+        ProcessSlotHelper.isProcessIsolationNeeded()
+
+    fun getCurrentProcessSlot(context: Context): Int =
+        ProcessSlotHelper.currentSlot(context)
+
+    fun getIsolationModeLabel(): String = when {
+        isMultiProfileSupported() -> "Profile แยก 100%"
+        isProcessIsolationMode() -> "Process แยก 100%"
+        else -> "ต้องอัปเดต WebView"
+    }
+
     fun getRamRecommendation(context: Context): RamRecommendation {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val info = ActivityManager.MemoryInfo()
@@ -515,11 +528,21 @@ object WebViewHolder {
     }
 
     fun getEcoSettings(context: Context): EcoSettings {
+        if (isProcessIsolationMode()) {
+            val fresh = SlotStateStore.read(context, TARGET_URL).eco
+            ecoSettings = fresh
+            return fresh
+        }
         ensureLoaded(context)
         return ecoSettings
     }
 
     fun updateEcoSettings(context: Context, settings: EcoSettings) {
+        if (isProcessIsolationMode()) {
+            ecoSettings = settings
+            SlotStateStore.update(context, TARGET_URL) { it.copy(eco = settings) }
+            return
+        }
         ensureLoaded(context)
         ecoSettings = settings
         context.applicationContext
@@ -532,7 +555,23 @@ object WebViewHolder {
             .apply()
     }
 
+    private fun syncFromSharedStore(context: Context) {
+        val state = SlotStateStore.read(context, TARGET_URL)
+        instances.clear()
+        for (meta in state.instances) {
+            instances[meta.id] = meta
+        }
+        counter = state.counter
+        ecoSettings = state.eco
+        activeInstanceId = state.activeInstanceId
+    }
+
     fun ensureLoaded(context: Context) {
+        if (isProcessIsolationMode()) {
+            syncFromSharedStore(context)
+            prefsLoaded = true
+            return
+        }
         if (prefsLoaded) return
         prefsLoaded = true
 
@@ -639,7 +678,42 @@ object WebViewHolder {
         return instances.values.count { !it.isSleeping }
     }
 
-    fun createInstance(context: Context, customUrl: String = TARGET_URL): WebInstanceMeta {
+    fun createInstance(context: Context, customUrl: String = TARGET_URL): WebInstanceMeta? {
+        if (isProcessIsolationMode()) {
+            var createdMeta: WebInstanceMeta? = null
+            val next = SlotStateStore.update(context, TARGET_URL) { state ->
+                val usedSlots = state.instances.map { SlotRoutes.slotFromInstanceId(it.id) }.toSet()
+                val freeSlot = (1..ProcessSlotHelper.MAX_PROCESS_SLOTS).firstOrNull { !usedSlots.contains(it) }
+                if (freeSlot == null) {
+                    state
+                } else {
+                    val id = SlotRoutes.instanceIdForSlot(freeSlot)
+                    val meta = WebInstanceMeta(
+                        id = id,
+                        name = "บัญชี $freeSlot",
+                        profileName = if (freeSlot == 1) DEFAULT_PROFILE_NAME else "lumi_slot_$freeSlot",
+                        url = customUrl.ifBlank { TARGET_URL },
+                        isSleeping = false
+                    )
+                    createdMeta = meta
+                    val resetSet = if (freeSlot >= 2) state.pendingResetSlots + freeSlot else state.pendingResetSlots
+                    state.copy(
+                        instances = state.instances + meta,
+                        activeInstanceId = meta.id,
+                        counter = maxOf(state.counter, freeSlot),
+                        pendingResetSlots = resetSet
+                    )
+                }
+            }
+            syncFromSharedStore(context)
+            val created = createdMeta ?: return null
+            val mySlot = ProcessSlotHelper.currentSlot(context)
+            if (SlotRoutes.slotFromInstanceId(created.id) == mySlot) {
+                getOrCreateWebView(context, created.id)
+            }
+            return created
+        }
+
         ensureLoaded(context)
         counter += 1
         val num = counter
@@ -659,6 +733,29 @@ object WebViewHolder {
     }
 
     fun setActiveInstance(context: Context, id: String): WebInstanceMeta? {
+        if (isProcessIsolationMode()) {
+            var targetMeta: WebInstanceMeta? = null
+            SlotStateStore.update(context, TARGET_URL) { state ->
+                val list = state.instances.map { m ->
+                    if (m.id == id) {
+                        val updated = if (m.isSleeping) m.copy(isSleeping = false) else m
+                        targetMeta = updated
+                        updated
+                    } else {
+                        m
+                    }
+                }
+                if (targetMeta != null) state.copy(instances = list, activeInstanceId = id) else state
+            }
+            syncFromSharedStore(context)
+            val meta = targetMeta ?: return null
+            val mySlot = ProcessSlotHelper.currentSlot(context)
+            if (SlotRoutes.slotFromInstanceId(meta.id) == mySlot) {
+                getOrCreateWebView(context, meta.id)
+            }
+            return meta
+        }
+
         ensureLoaded(context)
         val meta = instances[id] ?: return null
         val updated = if (meta.isSleeping) meta.copy(isSleeping = false) else meta
@@ -670,21 +767,39 @@ object WebViewHolder {
     }
 
     fun sleepInstance(context: Context, id: String): Boolean {
+        if (isProcessIsolationMode()) {
+            var changed = false
+            SlotStateStore.update(context, TARGET_URL) { state ->
+                val meta = state.instances.firstOrNull { it.id == id }
+                val awakeOthers = state.instances.filter { it.id != id && !it.isSleeping }
+                if (meta == null || meta.isSleeping || awakeOthers.isEmpty()) {
+                    state
+                } else {
+                    changed = true
+                    val updatedList = state.instances.map { if (it.id == id) it.copy(isSleeping = true) else it }
+                    val nextActive = if (state.activeInstanceId == id) awakeOthers.first().id else state.activeInstanceId
+                    state.copy(instances = updatedList, activeInstanceId = nextActive)
+                }
+            }
+            syncFromSharedStore(context)
+            if (!changed) return false
+            val mySlot = ProcessSlotHelper.currentSlot(context)
+            val targetSlot = SlotRoutes.slotFromInstanceId(id)
+            if (targetSlot == mySlot) {
+                destroyWebViewById(id)
+            } else {
+                SlotBroadcast.send(context, SlotBroadcast.CMD_SLEEP, targetSlot)
+            }
+            return true
+        }
+
         ensureLoaded(context)
         val meta = instances[id] ?: return false
         if (meta.isSleeping) return false
         val awakeOthers = instances.values.filter { it.id != id && !it.isSleeping }
         if (awakeOthers.isEmpty()) return false
 
-        val view = webViews.remove(id)
-        contextWrappers.remove(id)
-        initializedIds.remove(id)
-        if (view != null) {
-            detachFromParent(view)
-            view.stopLoading()
-            view.removeAllViews()
-            view.destroy()
-        }
+        destroyWebViewById(id)
 
         instances[id] = meta.copy(isSleeping = true)
         if (activeInstanceId == id) {
@@ -695,20 +810,46 @@ object WebViewHolder {
     }
 
     fun removeInstance(context: Context, id: String): Boolean {
+        if (isProcessIsolationMode()) {
+            var removed = false
+            var targetSlot = -1
+            SlotStateStore.update(context, TARGET_URL) { state ->
+                if (state.instances.size <= 1) return@update state
+                val meta = state.instances.firstOrNull { it.id == id } ?: return@update state
+                removed = true
+                targetSlot = SlotRoutes.slotFromInstanceId(id)
+                val remaining = state.instances.filter { it.id != id }
+                val nextActive = if (state.activeInstanceId == id) {
+                    remaining.firstOrNull { !it.isSleeping }?.id ?: remaining.first().id
+                } else {
+                    state.activeInstanceId
+                }
+                val fixedList = remaining.map { if (it.id == nextActive && it.isSleeping) it.copy(isSleeping = false) else it }
+                val resetSet = if (targetSlot >= 2) state.pendingResetSlots + targetSlot else state.pendingResetSlots
+                state.copy(
+                    instances = fixedList,
+                    activeInstanceId = nextActive,
+                    pendingResetSlots = resetSet
+                )
+            }
+            syncFromSharedStore(context)
+            if (!removed) return false
+
+            val mySlot = ProcessSlotHelper.currentSlot(context)
+            if (targetSlot == mySlot) {
+                destroyWebViewById(id)
+                ProcessSlotHelper.wipeSlotWebViewData(context, targetSlot)
+            } else {
+                SlotBroadcast.send(context, SlotBroadcast.CMD_CLOSE, targetSlot)
+            }
+            return true
+        }
+
         ensureLoaded(context)
         if (instances.size <= 1) return false
         val meta = instances.remove(id) ?: return false
 
-        val view = webViews.remove(id)
-        contextWrappers.remove(id)
-        initializedIds.remove(id)
-
-        if (view != null) {
-            detachFromParent(view)
-            view.stopLoading()
-            view.removeAllViews()
-            view.destroy()
-        }
+        destroyWebViewById(id)
 
         // ห้ามลบ Default Profile ของระบบ
         if (meta.profileName != DEFAULT_PROFILE_NAME && isMultiProfileSupported()) {
@@ -730,6 +871,18 @@ object WebViewHolder {
         }
         persist(context)
         return true
+    }
+
+    private fun destroyWebViewById(id: String) {
+        val view = webViews.remove(id)
+        contextWrappers.remove(id)
+        initializedIds.remove(id)
+        if (view != null) {
+            detachFromParent(view)
+            view.stopLoading()
+            view.removeAllViews()
+            view.destroy()
+        }
     }
 
     private fun buildCleanMobileUserAgent(originalUa: String): String {
@@ -757,7 +910,9 @@ object WebViewHolder {
 
         // บัญชี 1 ใช้ Default Profile เพื่อความเข้ากันได้สูงสุดกับ ServiceWorker/IndexedDB/Cache
         // บัญชี 2+ ใช้ Multi-Profile เพื่อแยก Cookies / Storage / Login Session ขาดจากกัน 100%
-        val useCustomProfile = meta.profileName != DEFAULT_PROFILE_NAME && isMultiProfileSupported()
+        val useCustomProfile = !isProcessIsolationMode() &&
+            meta.profileName != DEFAULT_PROFILE_NAME &&
+            isMultiProfileSupported()
         if (useCustomProfile) {
             try {
                 val profileStore = ProfileStore.getInstance()
@@ -780,11 +935,20 @@ object WebViewHolder {
                 setAcceptCookie(true)
                 setAcceptThirdPartyCookies(view, true)
             }
-            log(meta.name, "ใช้ Default Profile")
+            val suffix = ProcessSlotHelper.currentDataDirSuffix(context)
+            if (isProcessIsolationMode()) {
+                log(meta.name, "แยก Process อิสระ (${suffix ?: "main/default"})")
+            } else {
+                log(meta.name, "ใช้ Default Profile")
+            }
         }
 
         view.apply {
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            // ใช้ LAYER_TYPE_NONE เพื่อให้ Android HWUI ใช้ swapchain หลักของ Chromium โดยตรง
+            // (ห้ามใช้ LAYER_TYPE_HARDWARE บน WebView เพราะจะซ้อน offscreen FBO ทำให้ภาพกระพริบ/จอแดง/จอดำ)
+            setLayerType(View.LAYER_TYPE_NONE, null)
+            setBackgroundColor(Color.parseColor("#060911"))
+            overScrollMode = View.OVER_SCROLL_NEVER
 
             settings.apply {
                 javaScriptEnabled = true
@@ -932,9 +1096,30 @@ object WebViewHolder {
 
     fun getAllAwakeWebViews(context: Context): List<Pair<WebInstanceMeta, WebView>> {
         ensureLoaded(context)
+        if (isProcessIsolationMode()) {
+            val myId = SlotRoutes.instanceIdForSlot(ProcessSlotHelper.currentSlot(context))
+            val meta = instances[myId] ?: return emptyList()
+            if (meta.isSleeping) return emptyList()
+            return listOf(meta to getOrCreateWebView(context, meta.id))
+        }
         return instances.values
             .filter { !it.isSleeping }
             .map { meta -> meta to getOrCreateWebView(context, meta.id) }
+    }
+
+    fun getExistingWebViewForCurrentSlot(context: Context): WebView? {
+        if (isProcessIsolationMode()) {
+            val myId = SlotRoutes.instanceIdForSlot(ProcessSlotHelper.currentSlot(context))
+            return webViews[myId]
+        }
+        return webViews[activeInstanceId]
+    }
+
+    fun refreshEcoFromStore(context: Context, allInBackground: Boolean) {
+        if (isProcessIsolationMode()) {
+            ecoSettings = SlotStateStore.read(context, TARGET_URL).eco
+        }
+        applyEcoState(allInBackground = allInBackground)
     }
 
     fun bindAllContexts(context: Context) {
@@ -1005,6 +1190,8 @@ object WebViewHolder {
 
     fun refreshSurface(id: String) {
         val view = webViews[id] ?: return
+        view.setLayerType(View.LAYER_TYPE_NONE, null)
+        view.setBackgroundColor(Color.parseColor("#060911"))
         view.visibility = View.VISIBLE
         view.alpha = 1f
         view.isEnabled = true
@@ -1014,15 +1201,13 @@ object WebViewHolder {
         view.resumeTimers()
         applyEcoToWebView(view, isBackground = false)
         view.requestLayout()
-        view.invalidate()
-        view.post {
-            view.requestLayout()
-            view.invalidate()
-            view.evaluateJavascript(
-                "window.dispatchEvent(new Event('resize'));",
-                null
-            )
-        }
+    }
+
+    fun notifyActiveResize() {
+        webViews[activeInstanceId]?.evaluateJavascript(
+            "window.dispatchEvent(new Event('resize'));",
+            null
+        )
     }
 
     fun trimMemoryCaches(includeActive: Boolean = false) {
