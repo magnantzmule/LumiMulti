@@ -11,11 +11,18 @@ import {
 } from 'lucide-react';
 import { AndroidCodeDrawer } from './components/AndroidCodeDrawer';
 import { FloatingBubble } from './components/FloatingBubble';
-import { InstanceSummary, QuickMenu, WebSourceMode } from './components/QuickMenu';
+import {
+  EcoSettingsState,
+  InstanceSummary,
+  QuickMenu,
+  RamRecommendationInfo,
+  WebSourceMode,
+} from './components/QuickMenu';
 import { buildLiveTestHtml } from './data/liveTestHtml';
 
 const LUMIVARA_URL = 'https://lumivaraonline.com/';
 const INSTANCES_STORAGE_KEY = 'lumimulti_instances_v1';
+const ECO_STORAGE_KEY = 'lumimulti_eco_v1';
 
 interface DocumentPictureInPictureApi {
   requestWindow: (options?: { width?: number; height?: number }) => Promise<Window>;
@@ -27,6 +34,7 @@ interface LiveScriptStats {
   ticks: number;
   score: number;
   token: string;
+  fps: number | null;
 }
 
 interface WebInstance {
@@ -40,6 +48,7 @@ interface WebInstance {
   sessionStart: number;
   liveStats: LiveScriptStats | null;
   noticeDismissed: boolean;
+  isSleeping: boolean;
 }
 
 interface PersistedState {
@@ -51,7 +60,34 @@ interface PersistedState {
     profileKey: string;
     sourceMode: WebSourceMode;
     customUrl: string;
+    isSleeping?: boolean;
   }>;
+}
+
+function getRamRecommendation(): RamRecommendationInfo {
+  const nav = typeof navigator !== 'undefined' ? (navigator as { deviceMemory?: number }) : undefined;
+  const totalRamGb = Math.max(2, Math.round(nav?.deviceMemory ?? 8));
+  if (totalRamGb <= 6) return { totalRamGb, minRecommended: 2, maxRecommended: 3 };
+  if (totalRamGb <= 10) return { totalRamGb, minRecommended: 4, maxRecommended: 5 };
+  return { totalRamGb, minRecommended: 5, maxRecommended: 6 };
+}
+
+function loadEcoSettings(): EcoSettingsState {
+  try {
+    const raw = localStorage.getItem(ECO_STORAGE_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<EcoSettingsState>;
+      return {
+        bgFps: typeof p.bgFps === 'number' ? p.bgFps : 5,
+        halfResBg: typeof p.halfResBg === 'boolean' ? p.halfResBg : true,
+        muteBgAudio: typeof p.muteBgAudio === 'boolean' ? p.muteBgAudio : true,
+        wakeLockEnabled: typeof p.wakeLockEnabled === 'boolean' ? p.wakeLockEnabled : true,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { bgFps: 5, halfResBg: true, muteBgAudio: true, wakeLockEnabled: true };
 }
 
 function formatDuration(ms: number): string {
@@ -90,13 +126,18 @@ function loadInitialInstances(): {
           sessionStart: now,
           liveStats: null,
           noticeDismissed: item.sourceMode !== 'lumivara',
+          isSleeping: !!item.isSleeping,
         }));
-        const activeId = items.some((i) => i.id === parsed.activeId)
-          ? (parsed.activeId as string)
-          : items[0].id;
+        const activeCandidate =
+          items.find((i) => i.id === parsed.activeId) ??
+          items.find((i) => !i.isSleeping) ??
+          items[0];
+        if (activeCandidate.isSleeping) {
+          activeCandidate.isSleeping = false;
+        }
         return {
           instances: items,
-          activeId,
+          activeId: activeCandidate.id,
           counter: Math.max(parsed.counter ?? items.length, items.length),
         };
       }
@@ -118,6 +159,7 @@ function loadInitialInstances(): {
         sessionStart: now,
         liveStats: null,
         noticeDismissed: false,
+        isSleeping: false,
       },
     ],
     activeId: 'inst_1',
@@ -127,8 +169,11 @@ function loadInitialInstances(): {
 
 export default function App() {
   const initial = useMemo(() => loadInitialInstances(), []);
+  const ramInfo = useMemo(() => getRamRecommendation(), []);
+
   const [instances, setInstances] = useState<WebInstance[]>(initial.instances);
   const [activeInstanceId, setActiveInstanceId] = useState<string>(initial.activeId);
+  const [ecoSettings, setEcoSettings] = useState<EcoSettingsState>(() => loadEcoSettings());
   const counterRef = useRef<number>(initial.counter);
 
   const [minimized, setMinimized] = useState<boolean>(false);
@@ -140,13 +185,15 @@ export default function App() {
   const [pipActive, setPipActive] = useState<boolean>(false);
 
   const pipWindowRef = useRef<Window | null>(null);
+  const iframeRefs = useRef<Map<string, HTMLIFrameElement>>(new Map());
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
 
   const activeInstance = useMemo(
     () => instances.find((i) => i.id === activeInstanceId) ?? instances[0],
     [instances, activeInstanceId]
   );
 
-  // Persist instance list metadata so created accounts remain listed on reopen
+  // Persist instance list metadata
   useEffect(() => {
     try {
       const payload: PersistedState = {
@@ -158,6 +205,7 @@ export default function App() {
           profileKey: i.profileKey,
           sourceMode: i.sourceMode,
           customUrl: i.customUrl,
+          isSleeping: i.isSleeping,
         })),
       };
       localStorage.setItem(INSTANCES_STORAGE_KEY, JSON.stringify(payload));
@@ -166,7 +214,67 @@ export default function App() {
     }
   }, [instances, activeInstanceId]);
 
-  // Cache live-test HTML per instance so iframe srcDoc stays referentially stable across re-renders
+  useEffect(() => {
+    try {
+      localStorage.setItem(ECO_STORAGE_KEY, JSON.stringify(ecoSettings));
+    } catch {
+      // ignore
+    }
+  }, [ecoSettings]);
+
+  // Real browser Screen Wake Lock when supported and enabled
+  useEffect(() => {
+    let cancelled = false;
+    const syncWakeLock = async () => {
+      const nav = navigator as unknown as {
+        wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+      };
+      if (!ecoSettings.wakeLockEnabled) {
+        if (wakeLockRef.current) {
+          await wakeLockRef.current.release().catch(() => {});
+          wakeLockRef.current = null;
+        }
+        return;
+      }
+      if (nav.wakeLock && !wakeLockRef.current && document.visibilityState === 'visible') {
+        try {
+          const sentinel = await nav.wakeLock.request('screen');
+          if (cancelled) {
+            await sentinel.release().catch(() => {});
+          } else {
+            wakeLockRef.current = sentinel;
+          }
+        } catch {
+          // unsupported or denied in iframe
+        }
+      }
+    };
+    void syncWakeLock();
+    return () => {
+      cancelled = true;
+    };
+  }, [ecoSettings.wakeLockEnabled]);
+
+  // Push Eco settings (FPS throttle, 0.5x canvas res, mute audio) to every live-test iframe
+  useEffect(() => {
+    instances.forEach((inst) => {
+      if (inst.isSleeping || inst.sourceMode !== 'live-test') return;
+      const iframe = iframeRefs.current.get(inst.id);
+      if (!iframe?.contentWindow) return;
+      const isBg = minimized || inst.id !== activeInstance.id;
+      iframe.contentWindow.postMessage(
+        {
+          type: 'lumi-set-eco',
+          bgFps: isBg ? ecoSettings.bgFps : 0,
+          halfRes: isBg && ecoSettings.halfResBg,
+          muteAudio: isBg && ecoSettings.muteBgAudio,
+        },
+        '*'
+      );
+    });
+  }, [instances, activeInstance.id, minimized, ecoSettings]);
+
+  // Cache live-test HTML per instance so iframe srcDoc stays referentially stable
   const liveTestHtmlMapRef = useRef<Map<string, string>>(new Map());
   const getLiveTestHtml = useCallback((inst: WebInstance) => {
     const cacheKey = `${inst.id}:${inst.profileKey}:${inst.name}`;
@@ -189,7 +297,7 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Track independent background ticks from each live-test instance
+  // Track independent background ticks & FPS from each live-test instance
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       const data = event.data as Partial<LiveScriptStats> & {
@@ -212,6 +320,7 @@ export default function App() {
                     ticks: data.ticks as number,
                     score: data.score ?? 0,
                     token: data.token ?? '—',
+                    fps: typeof data.fps === 'number' ? data.fps : null,
                   },
                 }
               : inst
@@ -239,10 +348,14 @@ export default function App() {
     setToastMessage(msg);
     window.setTimeout(() => {
       setToastMessage((prev) => (prev === msg ? null : prev));
-    }, 2400);
+    }, 2600);
   }, []);
 
   const activeElapsedText = formatDuration(now - activeInstance.sessionStart);
+  const awakeCount = useMemo(
+    () => instances.filter((i) => !i.isSleeping).length,
+    [instances]
+  );
 
   const instanceSummaries: InstanceSummary[] = useMemo(
     () =>
@@ -252,6 +365,8 @@ export default function App() {
         sourceMode: inst.sourceMode,
         elapsedText: formatDuration(now - inst.sessionStart),
         ticks: inst.sourceMode === 'live-test' && inst.liveStats ? inst.liveStats.ticks : null,
+        fps: inst.sourceMode === 'live-test' && inst.liveStats ? inst.liveStats.fps : null,
+        isSleeping: inst.isSleeping,
       })),
     [instances, now]
   );
@@ -264,12 +379,10 @@ export default function App() {
     const infoEl = pipWin.document.getElementById('pip-info');
     if (timerEl) timerEl.textContent = activeElapsedText;
     if (infoEl) {
-      infoEl.textContent =
-        activeInstance.sourceMode === 'live-test' && activeInstance.liveStats
-          ? `${activeInstance.name} · รอบ #${activeInstance.liveStats.ticks}`
-          : `${instances.length} บัญชีรันต่อเนื่อง · ไม่รีโหลด`;
+      const fpsTag = ecoSettings.bgFps > 0 ? `Eco ${ecoSettings.bgFps}fps` : 'Full FPS';
+      infoEl.textContent = `${awakeCount} จอรัน · ${fpsTag}`;
     }
-  }, [activeElapsedText, activeInstance, instances.length]);
+  }, [activeElapsedText, awakeCount, ecoSettings.bgFps]);
 
   const handleTogglePip = useCallback(async () => {
     const api = (window as unknown as { documentPictureInPicture?: DocumentPictureInPictureApi })
@@ -316,7 +429,7 @@ export default function App() {
 
       const info = pipWin.document.createElement('div');
       info.id = 'pip-info';
-      info.textContent = `${instances.length} บัญชีรันต่อเนื่อง · ไม่รีโหลด`;
+      info.textContent = `${awakeCount} จอรัน · ไม่รีโหลด`;
       info.style.fontSize = '11px';
       info.style.color = '#94a3b8';
       info.style.marginTop = '4px';
@@ -346,7 +459,38 @@ export default function App() {
     } catch {
       setPipActive(false);
     }
-  }, [activeElapsedText, instances.length]);
+  }, [activeElapsedText, awakeCount]);
+
+  const handleUpdateEco = useCallback(
+    (patch: Partial<EcoSettingsState>) => {
+      setEcoSettings((prev) => {
+        const next = { ...prev, ...patch };
+        if (patch.bgFps !== undefined) {
+          showToast(
+            patch.bgFps > 0
+              ? `ตั้งค่าจอเบื้องหลังเป็น ${patch.bgFps} FPS แล้ว`
+              : 'ตั้งค่าจอเบื้องหลังเป็น Full FPS แล้ว'
+          );
+        } else if (patch.halfResBg !== undefined) {
+          showToast(
+            patch.halfResBg
+              ? 'เปิดลดความละเอียดจอเบื้องหลัง 0.5x'
+              : 'ปิดลดความละเอียดจอเบื้องหลัง'
+          );
+        } else if (patch.muteBgAudio !== undefined) {
+          showToast(
+            patch.muteBgAudio
+              ? 'ปิดเสียงอัตโนมัติในจอที่ไม่ได้ดู'
+              : 'เปิดเสียงทุกจอพร้อมกัน'
+          );
+        } else if (patch.wakeLockEnabled !== undefined) {
+          showToast(patch.wakeLockEnabled ? 'เปิด WakeLock กันหลับ' : 'ปิด WakeLock แล้ว');
+        }
+        return next;
+      });
+    },
+    [showToast]
+  );
 
   const handleAddInstance = useCallback(
     (mode: WebSourceMode = 'lumivara') => {
@@ -363,28 +507,67 @@ export default function App() {
         sessionStart: Date.now(),
         liveStats: null,
         noticeDismissed: mode !== 'lumivara',
+        isSleeping: false,
       };
       setInstances((prev) => [...prev, newInst]);
       setActiveInstanceId(newInst.id);
       setMinimized(false);
-      showToast(
-        mode === 'live-test'
-          ? `เพิ่ม ${newInst.name} (โหมดทดสอบแยกเซสชัน)`
-          : `เพิ่ม ${newInst.name} แล้ว · แยกเซสชันบน APK จริง`
-      );
+      if (awakeCount + 1 > ramInfo.maxRecommended) {
+        showToast(
+          `เพิ่ม ${newInst.name} แล้ว · เกินแนะนำ (${ramInfo.maxRecommended} จอสำหรับ RAM ${ramInfo.totalRamGb}GB)`
+        );
+      } else {
+        showToast(
+          mode === 'live-test'
+            ? `เพิ่ม ${newInst.name} (โหมดทดสอบ Eco & แยกเซสชัน)`
+            : `เพิ่ม ${newInst.name} แล้ว · แยกเซสชันบน APK จริง`
+        );
+      }
     },
-    [showToast]
+    [awakeCount, ramInfo.maxRecommended, ramInfo.totalRamGb, showToast]
   );
 
   const handleSwitchInstance = useCallback(
     (id: string) => {
-      setActiveInstanceId(id);
       const target = instances.find((i) => i.id === id);
-      if (target) {
-        showToast(`สลับไปยัง ${target.name} (บัญชีอื่นยังรันอยู่เบื้องหลัง)`);
+      if (!target) return;
+      if (target.isSleeping) {
+        setInstances((prev) =>
+          prev.map((i) =>
+            i.id === id
+              ? { ...i, isSleeping: false, sessionStart: Date.now(), liveStats: null }
+              : i
+          )
+        );
+        setActiveInstanceId(id);
+        showToast(`ปลุก ${target.name} แล้ว (ยังจำเซสชันเดิม)`);
+        return;
       }
+      setActiveInstanceId(id);
+      showToast(`สลับไปยัง ${target.name} (บัญชีอื่นยังรันแบบ Eco)`);
     },
     [instances, showToast]
+  );
+
+  const handleSleepInstance = useCallback(
+    (id: string) => {
+      setInstances((prev) => {
+        const awakeOthers = prev.filter((i) => i.id !== id && !i.isSleeping);
+        if (awakeOthers.length === 0) return prev;
+        const target = prev.find((i) => i.id === id);
+        iframeRefs.current.delete(id);
+        if (activeInstanceId === id) {
+          setActiveInstanceId(awakeOthers[0].id);
+        }
+        if (target) {
+          showToast(`พัก ${target.name} แล้ว (คืน RAM โดยเก็บ Login ไว้)`);
+        }
+        return prev.map((i) =>
+          i.id === id ? { ...i, isSleeping: true, liveStats: null } : i
+        );
+      });
+    },
+    [activeInstanceId, showToast]
   );
 
   const handleRemoveInstance = useCallback(
@@ -393,8 +576,15 @@ export default function App() {
         if (prev.length <= 1) return prev;
         const removed = prev.find((i) => i.id === id);
         const next = prev.filter((i) => i.id !== id);
+        iframeRefs.current.delete(id);
         if (activeInstanceId === id) {
-          setActiveInstanceId(next[0].id);
+          const nextAwake = next.find((i) => !i.isSleeping);
+          if (nextAwake) {
+            setActiveInstanceId(nextAwake.id);
+          } else {
+            next[0] = { ...next[0], isSleeping: false };
+            setActiveInstanceId(next[0].id);
+          }
         }
         if (removed) {
           try {
@@ -528,26 +718,26 @@ export default function App() {
               className="h-9 w-9 rounded-full border border-sky-300/60"
             />
             <span className="text-xs text-sky-300 tracking-wide">
-              LumiMulti · โหมดทำงานเบื้องหลังต่อเนื่อง ({instances.length} บัญชี)
+              LumiMulti · โหมด Eco {ecoSettings.bgFps > 0 ? `${ecoSettings.bgFps}fps` : 'Full'} (
+              {awakeCount}/{instances.length} จอ)
             </span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-semibold text-slate-50 tracking-tight [text-wrap:balance]">
-            ทุก Instance ยังทำงานอยู่โดยไม่โหลดใหม่
+            ทุก Instance ที่เปิดยังทำงานเบื้องหลังต่อเนื่อง
           </h1>
           <p className="text-sm text-slate-300 leading-relaxed mt-2.5 max-w-md">
             ลากไอคอน LumiMulti ไปวางตรงไหนก็ได้ หรือแตะหนึ่งครั้งเพื่อกลับเข้าสู่หน้าจอเกมเต็มจอ
           </p>
 
-          {/* Live running instances overview */}
           <div className="mt-6 w-full rounded-2xl bg-[#0a1222]/85 backdrop-blur-md border border-white/10 divide-y divide-white/10 text-left overflow-hidden">
             {instances.map((inst) => {
-              const isActive = inst.id === activeInstance.id;
+              const isActive = inst.id === activeInstance.id && !inst.isSleeping;
               return (
                 <button
                   key={inst.id}
                   type="button"
                   onClick={() => {
-                    setActiveInstanceId(inst.id);
+                    handleSwitchInstance(inst.id);
                     setMinimized(false);
                   }}
                   className="w-full px-4 py-3 flex items-center justify-between gap-3 hover:bg-white/5 transition-colors cursor-pointer"
@@ -555,30 +745,40 @@ export default function App() {
                   <div className="flex items-center gap-2.5 min-w-0">
                     <span
                       className={`h-2.5 w-2.5 rounded-full shrink-0 ${
-                        isActive ? 'bg-sky-400' : 'bg-emerald-400'
+                        inst.isSleeping
+                          ? 'bg-slate-500'
+                          : isActive
+                            ? 'bg-sky-400'
+                            : 'bg-emerald-400'
                       }`}
                     />
                     <div className="min-w-0">
                       <div className="text-sm font-medium text-slate-100 truncate">
                         {inst.name}{' '}
-                        {isActive && (
+                        {inst.isSleeping ? (
+                          <span className="text-xs text-amber-200/90 font-normal ml-1">
+                            (พัก RAM)
+                          </span>
+                        ) : isActive ? (
                           <span className="text-xs text-sky-300 font-normal ml-1">
                             (จอล่าสุด)
                           </span>
-                        )}
+                        ) : null}
                       </div>
                       <div className="text-[11px] text-slate-400 truncate font-mono">
-                        {inst.sourceMode === 'live-test'
-                          ? `Token ${inst.liveStats?.token ?? '…'} · รอบ #${inst.liveStats?.ticks ?? 0}`
-                          : inst.sourceMode === 'lumivara'
-                            ? 'lumivaraonline.com'
-                            : inst.customUrl}
+                        {inst.isSleeping
+                          ? 'คืน RAM แล้ว · แตะเพื่อปลุกด้วย Login เดิม'
+                          : inst.sourceMode === 'live-test'
+                            ? `Token ${inst.liveStats?.token ?? '…'} · รอบ #${inst.liveStats?.ticks ?? 0} · ${inst.liveStats?.fps ?? '--'} fps`
+                            : inst.sourceMode === 'lumivara'
+                              ? 'lumivaraonline.com'
+                              : inst.customUrl}
                       </div>
                     </div>
                   </div>
                   <div className="flex items-center gap-3 shrink-0">
                     <span className="font-mono text-xs tabular-nums text-slate-200">
-                      {formatDuration(now - inst.sessionStart)}
+                      {inst.isSleeping ? '—' : formatDuration(now - inst.sessionStart)}
                     </span>
                     <Maximize2 className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
                   </div>
@@ -627,92 +827,111 @@ export default function App() {
         </div>
       </div>
 
-      {/* Solid curtain separating background instances (z-0) from active instance (z-12) */}
+      {/* Solid curtain separating background instances (z-0) from active instance (z-10) */}
       <div
         className="fixed inset-0 bg-[#060911] pointer-events-none"
         style={{ zIndex: 5 }}
         aria-hidden="true"
       />
 
-      {/* ALL instances stay permanently mounted — NEVER unmounted or display: none! */}
-      {instances.map((inst) => {
-        const isActive = inst.id === activeInstance.id;
-        let frameStyle: React.CSSProperties;
+      {/* Awake instances stay permanently mounted — sleeping instances are unmounted to free RAM */}
+      {instances
+        .filter((inst) => !inst.isSleeping)
+        .map((inst) => {
+          const isActive = inst.id === activeInstance.id;
+          let frameStyle: React.CSSProperties;
 
-        if (!isActive) {
-          // Inactive instances stay mounted at full dimensions behind the solid curtain so scripts/canvas keep running
-          frameStyle = {
-            position: 'fixed',
-            inset: 0,
-            width: '100vw',
-            height: '100vh',
-            transform: 'scale(1)',
-            opacity: 1,
-            zIndex: 0,
-            pointerEvents: 'none',
-          };
-        } else if (minimized) {
-          frameStyle = miniPreview
-            ? {
-                position: 'fixed',
-                left: '16px',
-                bottom: '16px',
-                width: '100vw',
-                height: '100vh',
-                transformOrigin: 'bottom left',
-                transform: 'scale(0.28)',
-                borderRadius: '44px',
-                overflow: 'hidden',
-                boxShadow:
-                  '0 24px 80px rgba(0, 0, 0, 0.8), 0 0 0 4px rgba(56, 189, 248, 0.55)',
-                opacity: 1,
-                zIndex: 30,
-                pointerEvents: 'none',
-                transition: 'transform 260ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease',
-              }
-            : {
-                position: 'fixed',
-                inset: 0,
-                width: '100vw',
-                height: '100vh',
-                transformOrigin: 'center center',
-                transform: 'scale(0.96)',
-                opacity: 0,
-                zIndex: 0,
-                pointerEvents: 'none',
-                transition: 'transform 200ms ease, opacity 180ms ease',
-              };
-        } else {
-          frameStyle = {
-            position: 'fixed',
-            inset: 0,
-            width: '100vw',
-            height: '100vh',
-            transformOrigin: 'bottom left',
-            transform: 'scale(1)',
-            opacity: 1,
-            zIndex: 10,
-            pointerEvents: 'auto',
-            transition: 'transform 260ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease',
-          };
-        }
+          if (!isActive) {
+            frameStyle = {
+              position: 'fixed',
+              inset: 0,
+              width: ecoSettings.halfResBg ? '50vw' : '100vw',
+              height: ecoSettings.halfResBg ? '50vh' : '100vh',
+              transform: 'scale(1)',
+              opacity: 1,
+              zIndex: 0,
+              pointerEvents: 'none',
+            };
+          } else if (minimized) {
+            frameStyle = miniPreview
+              ? {
+                  position: 'fixed',
+                  left: '16px',
+                  bottom: '16px',
+                  width: '100vw',
+                  height: '100vh',
+                  transformOrigin: 'bottom left',
+                  transform: 'scale(0.28)',
+                  borderRadius: '44px',
+                  overflow: 'hidden',
+                  boxShadow:
+                    '0 24px 80px rgba(0, 0, 0, 0.8), 0 0 0 4px rgba(56, 189, 248, 0.55)',
+                  opacity: 1,
+                  zIndex: 30,
+                  pointerEvents: 'none',
+                  transition: 'transform 260ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease',
+                }
+              : {
+                  position: 'fixed',
+                  inset: 0,
+                  width: ecoSettings.halfResBg ? '50vw' : '100vw',
+                  height: ecoSettings.halfResBg ? '50vh' : '100vh',
+                  transformOrigin: 'center center',
+                  transform: 'scale(0.96)',
+                  opacity: 0,
+                  zIndex: 0,
+                  pointerEvents: 'none',
+                  transition: 'transform 200ms ease, opacity 180ms ease',
+                };
+          } else {
+            frameStyle = {
+              position: 'fixed',
+              inset: 0,
+              width: '100vw',
+              height: '100vh',
+              transformOrigin: 'bottom left',
+              transform: 'scale(1)',
+              opacity: 1,
+              zIndex: 10,
+              pointerEvents: 'auto',
+              transition: 'transform 260ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease',
+            };
+          }
 
-        return (
-          <div key={inst.id} style={frameStyle} aria-label={`WebView ${inst.name}`}>
-            <iframe
-              key={`${inst.id}-${inst.reloadKey}`}
-              id={`persistent-webview-${inst.id}`}
-              title={`LumiMulti ${inst.name}`}
-              src={inst.sourceMode === 'live-test' ? undefined : getInstanceUrl(inst)}
-              srcDoc={inst.sourceMode === 'live-test' ? getLiveTestHtml(inst) : undefined}
-              allow="autoplay; fullscreen; gamepad; clipboard-read; clipboard-write"
-              className="w-full h-full border-0 bg-[#060911]"
-            />
-          </div>
-        );
-      })}
+          return (
+            <div key={inst.id} style={frameStyle} aria-label={`WebView ${inst.name}`}>
+              <iframe
+                ref={(el) => {
+                  if (el) iframeRefs.current.set(inst.id, el);
+                  else iframeRefs.current.delete(inst.id);
+                }}
+                key={`${inst.id}-${inst.reloadKey}`}
+                id={`persistent-webview-${inst.id}`}
+                title={`LumiMulti ${inst.name}`}
+                src={inst.sourceMode === 'live-test' ? undefined : getInstanceUrl(inst)}
+                srcDoc={inst.sourceMode === 'live-test' ? getLiveTestHtml(inst) : undefined}
+                onLoad={() => {
+                  if (inst.sourceMode !== 'live-test') return;
+                  const iframe = iframeRefs.current.get(inst.id);
+                  if (!iframe?.contentWindow) return;
+                  const isBg = minimized || inst.id !== activeInstance.id;
+                  iframe.contentWindow.postMessage(
+                    {
+                      type: 'lumi-set-eco',
+                      bgFps: isBg ? ecoSettings.bgFps : 0,
+                      halfRes: isBg && ecoSettings.halfResBg,
+                      muteAudio: isBg && ecoSettings.muteBgAudio,
+                    },
+                    '*'
+                  );
+                }}
+                allow="autoplay; fullscreen; gamepad; clipboard-read; clipboard-write"
+                className="w-full h-full border-0 bg-[#060911]"
+              />
+            </div>
+          );
+        })}
 
-      {/* Clickable restore overlay over shrunk live mini preview */}
       {minimized && miniPreview && (
         <button
           type="button"
@@ -731,7 +950,6 @@ export default function App() {
         />
       )}
 
-      {/* Honest X-Frame-Options & Multi-Profile isolation notice in browser */}
       {showFramingNotice && (
         <div className="fixed inset-0 z-20 flex items-center justify-center p-5 bg-[#060911]/82 backdrop-blur-md">
           <div className="max-w-lg w-full rounded-2xl bg-[#0b1222]/96 border border-slate-700/70 p-6 sm:p-7 shadow-[0_28px_70px_rgba(0,0,0,0.65)]">
@@ -749,8 +967,8 @@ export default function App() {
                   ในเบราว์เซอร์ เว็บเกมอาจจำกัดการฝังใน iframe และใช้คุกกี้ร่วมกัน แต่เมื่อติดตั้ง{' '}
                   <strong className="font-medium text-white">Android APK (LumiMulti)</strong>{' '}
                   จะเปิด <span className="font-mono text-xs text-sky-300">lumivaraonline.com</span>{' '}
-                  เต็มจอได้ทันที พร้อมแยก Login Session ขาดจากกันทุก Instance ด้วย{' '}
-                  <span className="font-mono text-xs text-slate-100">WebKit Multi-Profile</span>
+                  เต็มจอได้ทันที พร้อมแยก Login Session ขาดจากกันทุก Instance และโหมดประหยัด{' '}
+                  <span className="font-mono text-xs text-slate-100">CPU / GPU / RAM</span> ครบชุด
                 </p>
               </div>
             </div>
@@ -758,7 +976,9 @@ export default function App() {
             <div className="mt-4 flex items-center gap-2 rounded-xl bg-sky-500/10 border border-sky-400/25 px-3.5 py-2.5 text-xs text-sky-200">
               <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>
-                กดปุ่มลอย LumiMulti มุมขวาเพื่อ <strong>+ เพิ่มบัญชีใหม่</strong> สลับจอ หรือย่อแอปได้ตลอดเวลา
+                กดปุ่มลอย LumiMulti มุมขวาเพื่อตั้งค่า <strong>FPS จอเบื้องหลัง</strong>,{' '}
+                <strong>0.5x</strong>, <strong>ปิดเสียง</strong>, <strong>WakeLock</strong> และ{' '}
+                <strong>พัก RAM</strong>
               </span>
             </div>
 
@@ -780,7 +1000,7 @@ export default function App() {
                   className="min-h-[44px] px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700/90 border border-slate-700/80 text-slate-100 text-sm font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <FlaskConical className="h-4 w-4 text-sky-300 shrink-0" aria-hidden="true" />
-                  <span>ทดสอบ Multi-Instance สด</span>
+                  <span>ทดสอบ Eco & Multi-Instance</span>
                 </button>
 
                 <button
@@ -815,7 +1035,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Draggable Floating Icon Menu when full-screen */}
       {!minimized && (
         <QuickMenu
           instances={instanceSummaries}
@@ -824,8 +1043,12 @@ export default function App() {
           currentUrl={activeBaseUrl}
           elapsedText={activeElapsedText}
           mountCount={activeInstance.reloadKey}
+          ecoSettings={ecoSettings}
+          ramInfo={ramInfo}
+          onUpdateEco={handleUpdateEco}
           onAddInstance={handleAddInstance}
           onSwitchInstance={handleSwitchInstance}
+          onSleepInstance={handleSleepInstance}
           onRemoveInstance={handleRemoveInstance}
           onMinimize={() => setMinimized(true)}
           onReload={handleReloadActive}
@@ -844,7 +1067,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Draggable Floating Overlay Bubble when minimized */}
       {minimized && (
         <FloatingBubble
           instances={instanceSummaries}

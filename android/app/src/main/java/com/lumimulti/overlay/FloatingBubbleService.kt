@@ -7,6 +7,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -37,6 +38,7 @@ class FloatingBubbleService : Service() {
         const val CHANNEL_ID = "lumimulti_webview_bg_channel"
         const val NOTIFICATION_ID = 1001
         const val ACTION_START_BUBBLE = "com.lumimulti.overlay.ACTION_START_BUBBLE"
+        const val ACTION_UPDATE_ECO = "com.lumimulti.overlay.ACTION_UPDATE_ECO"
         const val ACTION_RESTORE_ONLY = "com.lumimulti.overlay.ACTION_RESTORE_ONLY"
         const val ACTION_CLOSE_ALL = "com.lumimulti.overlay.ACTION_CLOSE_ALL"
 
@@ -65,7 +67,7 @@ class FloatingBubbleService : Service() {
         isRunning = true
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         createNotificationChannel()
-        acquireWakeLock()
+        syncWakeLock()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -85,10 +87,18 @@ class FloatingBubbleService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_UPDATE_ECO -> {
+                syncWakeLock()
+                updateHostResolutionForMode()
+                WebViewHolder.applyEcoState(allInBackground = true)
+                return START_NOT_STICKY
+            }
             else -> {
                 keepWebViewAliveOnStop = true
+                syncWakeLock()
                 startAsForeground()
                 attachAllWebViewsOffscreen()
+                WebViewHolder.applyEcoState(allInBackground = true)
                 showFloatingBubble()
             }
         }
@@ -127,10 +137,13 @@ class FloatingBubbleService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val count = WebViewHolder.getInstanceCount(applicationContext)
+        val eco = WebViewHolder.getEcoSettings(applicationContext)
+        val awakeCount = WebViewHolder.getAwakeInstanceCount(applicationContext)
+        val fpsLabel = if (eco.bgFps > 0) "Eco ${eco.bgFps}fps" else "Full FPS"
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("LumiMulti กำลังทำงานเบื้องหลัง")
-            .setContentText("รันต่อเนื่อง $count บัญชีโดยไม่โหลดใหม่ · แตะเพื่อขยาย")
+            .setContentText("รัน $awakeCount บัญชี · $fpsLabel · แตะเพื่อขยาย")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setLargeIcon(BitmapFactory.decodeResource(resources, R.drawable.ic_bubble_logo))
             .setOngoing(true)
@@ -155,13 +168,51 @@ class FloatingBubbleService : Service() {
         }
     }
 
+    private fun computeOffscreenSize(): Pair<Int, Int> {
+        val metrics = resources.displayMetrics
+        val eco = WebViewHolder.getEcoSettings(applicationContext)
+        return if (eco.halfResBg) {
+            // ลดขนาดลงครึ่งหนึ่ง (ลดงาน GPU fill-rate ~4x) แต่ไม่ต่ำกว่า 320px เพื่อกัน WebGL จอดำ
+            Pair(
+                (metrics.widthPixels * 0.5f).toInt().coerceAtLeast(320),
+                (metrics.heightPixels * 0.5f).toInt().coerceAtLeast(320)
+            )
+        } else {
+            Pair(metrics.widthPixels, metrics.heightPixels)
+        }
+    }
+
+    private fun updateHostResolutionForMode() {
+        val host = webHostView ?: return
+        val params = webHostParams ?: return
+        if (isMiniPreview) {
+            params.width = dp(240)
+            params.height = dp(150)
+            params.x = dp(16)
+            params.y = dp(120)
+            params.alpha = 1f
+            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        } else {
+            val (w, h) = computeOffscreenSize()
+            params.width = w
+            params.height = h
+            params.x = 0
+            params.y = 0
+            params.alpha = 0.005f
+            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        }
+        windowManager.updateViewLayout(host, params)
+    }
+
     /**
-     * วางทุก WebView Instance ไว้ใน Overlay Window ขนาดเต็มจอแต่โปร่งใสแทบมองไม่เห็น (alpha = 0.005f)
-     * เพื่อไม่ให้เกม/WebGL ถูกรีไซส์เหลือ 1x1 แล้วจอดำ และให้ทุกบัญชีทำงานต่อเนื่องเบื้องหลังพร้อมกัน
+     * วางเฉพาะ WebView Instance ที่ไม่ Sleep ไว้ใน Overlay Window (ลดความละเอียด 0.5x ได้ถ้าเปิด Eco)
+     * เพื่อประหยัด GPU และคงให้ทุกบัญชีทำงานต่อเนื่องเบื้องหลังพร้อมกันโดยไม่จอดำ
      */
     private fun attachAllWebViewsOffscreen() {
-        val existingHost = webHostView
-        if (existingHost != null) {
+        if (webHostView != null) {
             WebViewHolder.keepAllRunning()
             return
         }
@@ -173,10 +224,10 @@ class FloatingBubbleService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        val metrics = resources.displayMetrics
+        val (hostW, hostH) = computeOffscreenSize()
         val params = WindowManager.LayoutParams(
-            metrics.widthPixels,
-            metrics.heightPixels,
+            hostW,
+            hostH,
             overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -190,7 +241,7 @@ class FloatingBubbleService : Service() {
         }
 
         val host = FrameLayout(this)
-        val pairs = WebViewHolder.getAllWebViews(applicationContext)
+        val pairs = WebViewHolder.getAllAwakeWebViews(applicationContext)
         WebViewHolder.bindAllContexts(applicationContext)
 
         val fullParams = FrameLayout.LayoutParams(
@@ -205,7 +256,6 @@ class FloatingBubbleService : Service() {
             webView.visibility = View.VISIBLE
             webView.alpha = 1f
         }
-        // ยกตัว active ขึ้นบนสุดเผื่อผู้ใช้กดค้างเปิด Mini Preview
         pairs.firstOrNull { it.first.id == activeId }?.second?.bringToFront()
 
         windowManager.addView(host, params)
@@ -215,30 +265,8 @@ class FloatingBubbleService : Service() {
     }
 
     private fun toggleMiniPreview() {
-        val host = webHostView ?: return
-        val params = webHostParams ?: return
         isMiniPreview = !isMiniPreview
-
-        if (isMiniPreview) {
-            params.width = dp(240)
-            params.height = dp(150)
-            params.x = dp(16)
-            params.y = dp(120)
-            params.alpha = 1f
-            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-        } else {
-            val metrics = resources.displayMetrics
-            params.width = metrics.widthPixels
-            params.height = metrics.heightPixels
-            params.x = 0
-            params.y = 0
-            params.alpha = 0.005f
-            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-        }
-        windowManager.updateViewLayout(host, params)
+        updateHostResolutionForMode()
         WebViewHolder.keepAllRunning()
     }
 
@@ -394,14 +422,32 @@ class FloatingBubbleService : Service() {
         bubbleView = null
     }
 
-    private fun acquireWakeLock() {
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(
-            PowerManager.PARTIAL_WAKE_LOCK,
-            "LumiMulti::WebViewWakeLock"
-        ).apply {
-            setReferenceCounted(false)
-            acquire(6 * 60 * 60 * 1000L)
+    private fun syncWakeLock() {
+        val enabled = WebViewHolder.getEcoSettings(applicationContext).wakeLockEnabled
+        if (enabled) {
+            if (wakeLock?.isHeld == true) return
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "LumiMulti::WebViewWakeLock"
+            ).apply {
+                setReferenceCounted(false)
+                acquire(4 * 60 * 60 * 1000L) // จำกัดสูงสุด 4 ชั่วโมงต่อรอบเพื่อถนอมแบต
+            }
+        } else {
+            wakeLock?.let { if (it.isHeld) it.release() }
+            wakeLock = null
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        ) {
+            WebViewHolder.trimMemoryCaches(
+                includeActive = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+            )
         }
     }
 

@@ -202,7 +202,7 @@ export function FloatingBubble({
             aria-hidden="true"
             className="pointer-events-none absolute -top-0.5 -right-0.5 h-5 min-w-[20px] px-1 rounded-full bg-blue-600 border border-sky-300/80 text-[10px] font-bold text-white flex items-center justify-center shadow-md tabular-nums"
           >
-            {instances.length}
+            {instances.filter((i) => !i.isSleeping).length}
           </span>
         </div>
 
@@ -227,13 +227,13 @@ export function FloatingBubble({
             }`}
           >
             <div className="px-3 py-1.5 text-[11px] text-sky-300 border-b border-slate-800/80 mb-0.5 tabular-nums font-mono">
-              LumiMulti · {instances.length} จอรันเบื้องหลัง
+              LumiMulti · เปิด {instances.filter((i) => !i.isSleeping).length}/{instances.length} จอ
             </div>
 
             {instances.length > 1 && (
               <div className="px-1 py-1 flex flex-col gap-1 border-b border-slate-800/80 mb-0.5 max-h-32 overflow-y-auto code-scroll">
                 {instances.map((inst) => {
-                  const active = inst.id === activeInstanceId;
+                  const active = inst.id === activeInstanceId && !inst.isSleeping;
                   return (
                     <button
                       key={inst.id}
@@ -244,14 +244,25 @@ export function FloatingBubble({
                         onRestore();
                       }}
                       className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
-                        active
-                          ? 'bg-blue-500/20 text-white font-medium'
-                          : 'text-slate-300 hover:bg-slate-800/80'
+                        inst.isSleeping
+                          ? 'text-slate-400 hover:bg-slate-800/80'
+                          : active
+                            ? 'bg-blue-500/20 text-white font-medium'
+                            : 'text-slate-300 hover:bg-slate-800/80'
                       }`}
                     >
-                      <span className="truncate">{inst.name}</span>
+                      <span className="truncate">
+                        {inst.name}
+                        {inst.isSleeping ? ' (พัก)' : ''}
+                      </span>
                       <span className="font-mono text-[10.5px] text-slate-400 tabular-nums">
-                        {inst.ticks !== null ? `#${inst.ticks}` : inst.elapsedText}
+                        {inst.isSleeping
+                          ? 'RAM -'
+                          : inst.fps !== null && inst.ticks !== null
+                            ? `${inst.fps}fps #${inst.ticks}`
+                            : inst.ticks !== null
+                              ? `#${inst.ticks}`
+                              : inst.elapsedText}
                       </span>
                     </button>
                   );

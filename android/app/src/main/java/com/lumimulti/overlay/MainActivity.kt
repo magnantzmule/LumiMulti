@@ -3,6 +3,9 @@ package com.lumimulti.overlay
 import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -20,10 +23,12 @@ import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -46,7 +51,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var menuScrim: View
     private lateinit var menuPanel: LinearLayout
     private lateinit var menuHeaderSubtitle: TextView
+    private lateinit var ramHintText: TextView
     private lateinit var instancesListContainer: LinearLayout
+
+    private lateinit var btnFpsFull: TextView
+    private lateinit var btnFps20: TextView
+    private lateinit var btnFps5: TextView
+    private lateinit var btnFps1: TextView
+    private lateinit var btnToggleHalfRes: TextView
+    private lateinit var btnToggleMuteBg: TextView
+    private lateinit var btnToggleWakeLock: TextView
 
     private var isMenuOpen = false
     private var movingToService = false
@@ -81,10 +95,17 @@ class MainActivity : AppCompatActivity() {
         menuScrim = findViewById(R.id.menu_scrim)
         menuPanel = findViewById(R.id.menu_panel)
         menuHeaderSubtitle = findViewById(R.id.txt_menu_subtitle)
+        ramHintText = findViewById(R.id.txt_ram_hint)
         instancesListContainer = findViewById(R.id.instances_list_container)
 
-        // ชั้นทึบแสงที่วางคั่นระหว่าง Instance ที่ทำงานเบื้องหลัง กับ Instance ที่แสดงอยู่ด้านบนสุด
-        // ช่วยให้ทุก WebView คง visibility=VISIBLE และเรนเดอร์ต่อไม่จอดำ ไม่ค้าง แต่รับทัชเฉพาะตัวที่เลือก
+        btnFpsFull = findViewById(R.id.btn_fps_full)
+        btnFps20 = findViewById(R.id.btn_fps_20)
+        btnFps5 = findViewById(R.id.btn_fps_5)
+        btnFps1 = findViewById(R.id.btn_fps_1)
+        btnToggleHalfRes = findViewById(R.id.btn_toggle_half_res)
+        btnToggleMuteBg = findViewById(R.id.btn_toggle_mute_bg)
+        btnToggleWakeLock = findViewById(R.id.btn_toggle_wakelock)
+
         backgroundCurtain = View(this).apply {
             setBackgroundColor(Color.parseColor("#060911"))
             isClickable = true
@@ -93,6 +114,7 @@ class MainActivity : AppCompatActivity() {
 
         setupFloatingMenuButton()
         setupMenuActions()
+        setupEcoControls()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(
@@ -172,29 +194,39 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupMenuActions() {
-        menuScrim.setOnClickListener {
-            closeMenu()
-        }
+        menuScrim.setOnClickListener { closeMenu() }
 
         findViewById<TextView>(R.id.btn_action_add_instance).setOnClickListener {
+            val rec = WebViewHolder.getRamRecommendation(applicationContext)
+            val awakeBefore = WebViewHolder.getAwakeInstanceCount(applicationContext)
             val created = WebViewHolder.createInstance(applicationContext)
-            attachAllWebViewsAndBringActiveToFront()
+            attachAllAwakeWebViewsAndBringActiveToFront()
             renderInstancesList()
             updateBadgeAndHeader()
 
-            if (!WebViewHolder.isMultiProfileSupported() && !warnedNoMultiProfile) {
-                warnedNoMultiProfile = true
-                Toast.makeText(
-                    this,
-                    "กรุณาอัปเดต Android System WebView เพื่อเปิดใช้การแยกเซสชันบัญชีเต็มรูปแบบ",
-                    Toast.LENGTH_LONG
-                ).show()
-            } else {
-                Toast.makeText(
-                    this,
-                    "เพิ่ม ${created.name} แล้ว (แยกเซสชันล็อกอินสมบูรณ์)",
-                    Toast.LENGTH_SHORT
-                ).show()
+            when {
+                !WebViewHolder.isMultiProfileSupported() && !warnedNoMultiProfile -> {
+                    warnedNoMultiProfile = true
+                    Toast.makeText(
+                        this,
+                        "กรุณาอัปเดต Android System WebView เพื่อเปิดใช้การแยกเซสชันบัญชีเต็มรูปแบบ",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                awakeBefore + 1 > rec.maxRecommended -> {
+                    Toast.makeText(
+                        this,
+                        "เพิ่ม ${created.name} แล้ว · เกินคำแนะนำ (${rec.maxRecommended} จอสำหรับ RAM ${rec.totalRamGb}GB)",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                else -> {
+                    Toast.makeText(
+                        this,
+                        "เพิ่ม ${created.name} แล้ว (แยกเซสชันล็อกอินสมบูรณ์)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         }
 
@@ -219,57 +251,205 @@ class MainActivity : AppCompatActivity() {
                 Toast.LENGTH_SHORT
             ).show()
         }
+
+        findViewById<TextView>(R.id.btn_action_view_logs).setOnClickListener {
+            closeMenu()
+            showDiagnosticLogDialog()
+        }
+    }
+
+    private fun showDiagnosticLogDialog() {
+        val logText = WebViewHolder.getDiagnosticLogText()
+        val scroll = ScrollView(this).apply {
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        val tv = TextView(this).apply {
+            text = logText
+            textSize = 11.5f
+            setTextIsSelectable(true)
+            setTextColor(Color.parseColor("#E2E8F0"))
+            typeface = android.graphics.Typeface.MONOSPACE
+        }
+        scroll.addView(tv)
+
+        AlertDialog.Builder(this)
+            .setTitle("Log โหลดเกม (LumiMulti)")
+            .setView(scroll)
+            .setPositiveButton("คัดลอก") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("LumiMulti Log", logText))
+                Toast.makeText(this, "คัดลอก Log แล้ว", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("ล้าง Log") { _, _ ->
+                WebViewHolder.clearDiagnosticLogs()
+                Toast.makeText(this, "ล้าง Log แล้ว", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("ปิด", null)
+            .show()
+    }
+
+    private fun setupEcoControls() {
+        val applyNewSettings: (EcoSettings) -> Unit = { next ->
+            WebViewHolder.updateEcoSettings(applicationContext, next)
+            WebViewHolder.applyEcoState(allInBackground = false)
+            renderEcoControls()
+        }
+
+        btnFpsFull.setOnClickListener {
+            val s = WebViewHolder.getEcoSettings(applicationContext)
+            applyNewSettings(s.copy(bgFps = 0))
+            Toast.makeText(this, "จอเบื้องหลัง: Full FPS", Toast.LENGTH_SHORT).show()
+        }
+        btnFps20.setOnClickListener {
+            val s = WebViewHolder.getEcoSettings(applicationContext)
+            applyNewSettings(s.copy(bgFps = 20))
+            Toast.makeText(this, "จอเบื้องหลัง: Balanced 20 FPS", Toast.LENGTH_SHORT).show()
+        }
+        btnFps5.setOnClickListener {
+            val s = WebViewHolder.getEcoSettings(applicationContext)
+            applyNewSettings(s.copy(bgFps = 5))
+            Toast.makeText(this, "จอเบื้องหลัง: Eco 5 FPS", Toast.LENGTH_SHORT).show()
+        }
+        btnFps1.setOnClickListener {
+            val s = WebViewHolder.getEcoSettings(applicationContext)
+            applyNewSettings(s.copy(bgFps = 1))
+            Toast.makeText(this, "จอเบื้องหลัง: Ultra Eco 1 FPS", Toast.LENGTH_SHORT).show()
+        }
+
+        btnToggleHalfRes.setOnClickListener {
+            val s = WebViewHolder.getEcoSettings(applicationContext)
+            applyNewSettings(s.copy(halfResBg = !s.halfResBg))
+        }
+        btnToggleMuteBg.setOnClickListener {
+            val s = WebViewHolder.getEcoSettings(applicationContext)
+            applyNewSettings(s.copy(muteBgAudio = !s.muteBgAudio))
+        }
+        btnToggleWakeLock.setOnClickListener {
+            val s = WebViewHolder.getEcoSettings(applicationContext)
+            applyNewSettings(s.copy(wakeLockEnabled = !s.wakeLockEnabled))
+        }
+    }
+
+    private fun renderEcoControls() {
+        val s = WebViewHolder.getEcoSettings(applicationContext)
+        val fpsButtons = listOf(
+            btnFpsFull to 0,
+            btnFps20 to 20,
+            btnFps5 to 5,
+            btnFps1 to 1
+        )
+        for ((btn, value) in fpsButtons) {
+            val selected = s.bgFps == value
+            btn.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                if (selected) {
+                    setColor(Color.parseColor("#2563EB"))
+                    setStroke(dp(1), Color.parseColor("#93C5FD"))
+                } else {
+                    setColor(Color.parseColor("#CC1E293B"))
+                    setStroke(dp(1), Color.parseColor("#33475569"))
+                }
+            }
+            btn.setTextColor(if (selected) Color.WHITE else Color.parseColor("#CBD5E1"))
+        }
+
+        styleToggleButton(btnToggleHalfRes, "ลดขนาดจอเบื้องหลัง 0.5x", s.halfResBg)
+        styleToggleButton(btnToggleMuteBg, "ปิดเสียงจอเบื้องหลังอัตโนมัติ", s.muteBgAudio)
+        styleToggleButton(btnToggleWakeLock, "เปิด WakeLock กันหลับ", s.wakeLockEnabled)
+    }
+
+    private fun styleToggleButton(btn: TextView, label: String, active: Boolean) {
+        btn.text = if (active) "$label: เปิด" else "$label: ปิด"
+        btn.setTextColor(if (active) Color.parseColor("#BAE6FD") else Color.parseColor("#94A3B8"))
+        btn.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(9).toFloat()
+            if (active) {
+                setColor(Color.parseColor("#2238BDF8"))
+                setStroke(dp(1), Color.parseColor("#6638BDF8"))
+            } else {
+                setColor(Color.parseColor("#990F172A"))
+                setStroke(dp(1), Color.parseColor("#33475569"))
+            }
+        }
     }
 
     private fun renderInstancesList() {
         instancesListContainer.removeAllViews()
         val list = WebViewHolder.getInstances(applicationContext)
         val activeId = WebViewHolder.activeInstanceId
+        val awakeCount = list.count { !it.isSleeping }
         val canDelete = list.size > 1
 
         list.forEachIndexed { index, meta ->
-            val isActive = meta.id == activeId
+            val isActive = meta.id == activeId && !meta.isSleeping
+            val canSleep = !meta.isSleeping && awakeCount > 1
+
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                val lp = LinearLayout.LayoutParams(
+                layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     dp(42)
                 ).apply {
                     if (index > 0) topMargin = dp(6)
                 }
-                layoutParams = lp
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(10).toFloat()
-                    if (isActive) {
-                        setColor(Color.parseColor("#2A3B82F6"))
-                        setStroke(dp(1), Color.parseColor("#9960A5FA"))
-                    } else {
-                        setColor(Color.parseColor("#CC111827"))
-                        setStroke(dp(1), Color.parseColor("#33475569"))
+                    when {
+                        meta.isSleeping -> {
+                            setColor(Color.parseColor("#991E293B"))
+                            setStroke(dp(1), Color.parseColor("#3394A3B8"))
+                        }
+                        isActive -> {
+                            setColor(Color.parseColor("#2A3B82F6"))
+                            setStroke(dp(1), Color.parseColor("#9960A5FA"))
+                        }
+                        else -> {
+                            setColor(Color.parseColor("#CC111827"))
+                            setStroke(dp(1), Color.parseColor("#33475569"))
+                        }
                     }
                 }
-                setPadding(dp(10), 0, dp(6), 0)
+                setPadding(dp(10), 0, dp(4), 0)
             }
 
             val label = TextView(this).apply {
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
                 gravity = Gravity.CENTER_VERTICAL
-                text = if (isActive) "● ${meta.name} (กำลังดู)" else meta.name
+                text = when {
+                    meta.isSleeping -> "☾ ${meta.name} (พัก RAM)"
+                    isActive -> "● ${meta.name} (กำลังดู)"
+                    else -> meta.name
+                }
                 setTextColor(
-                    if (isActive) Color.parseColor("#E0F2FE") else Color.parseColor("#CBD5E1")
+                    when {
+                        meta.isSleeping -> Color.parseColor("#94A3B8")
+                        isActive -> Color.parseColor("#E0F2FE")
+                        else -> Color.parseColor("#CBD5E1")
+                    }
                 )
-                textSize = 13f
+                textSize = 12.5f
                 if (isActive) setTypeface(typeface, android.graphics.Typeface.BOLD)
                 setOnClickListener {
-                    if (meta.id != WebViewHolder.activeInstanceId) {
+                    if (meta.isSleeping) {
+                        WebViewHolder.setActiveInstance(applicationContext, meta.id)
+                        attachAllAwakeWebViewsAndBringActiveToFront()
+                        updateBadgeAndHeader()
+                        Toast.makeText(
+                            this@MainActivity,
+                            "ปลุก ${meta.name} แล้ว (ยังจำเซสชันล็อกอินเดิม)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else if (meta.id != WebViewHolder.activeInstanceId) {
                         WebViewHolder.setActiveInstance(applicationContext, meta.id)
                         bringActiveInstanceToFront()
                         updateBadgeAndHeader()
                         Toast.makeText(
                             this@MainActivity,
-                            "สลับไปยัง ${meta.name} (บัญชีอื่นยังรันอยู่เบื้องหลัง)",
+                            "สลับไปยัง ${meta.name}",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -277,6 +457,30 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             row.addView(label)
+
+            if (canSleep) {
+                val sleepBtn = TextView(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+                    gravity = Gravity.CENTER
+                    text = "☾"
+                    textSize = 13f
+                    setTextColor(Color.parseColor("#FDE68A"))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        WebViewHolder.sleepInstance(applicationContext, meta.id)
+                        attachAllAwakeWebViewsAndBringActiveToFront()
+                        renderInstancesList()
+                        updateBadgeAndHeader()
+                        Toast.makeText(
+                            this@MainActivity,
+                            "พัก ${meta.name} แล้ว (คืน RAM โดยเก็บ Login ไว้)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                row.addView(sleepBtn)
+            }
 
             if (canDelete) {
                 val closeBtn = TextView(this).apply {
@@ -289,7 +493,7 @@ class MainActivity : AppCompatActivity() {
                     isFocusable = true
                     setOnClickListener {
                         WebViewHolder.removeInstance(applicationContext, meta.id)
-                        attachAllWebViewsAndBringActiveToFront()
+                        attachAllAwakeWebViewsAndBringActiveToFront()
                         renderInstancesList()
                         updateBadgeAndHeader()
                         Toast.makeText(
@@ -307,10 +511,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateBadgeAndHeader() {
-        val count = WebViewHolder.getInstanceCount(applicationContext)
+        val totalCount = WebViewHolder.getInstanceCount(applicationContext)
+        val awakeCount = WebViewHolder.getAwakeInstanceCount(applicationContext)
         val active = WebViewHolder.getActiveMeta(applicationContext)
-        menuBadge.text = count.toString()
-        menuHeaderSubtitle.text = "${active.name} · ทำงานพร้อมกัน $count จอ"
+        val rec = WebViewHolder.getRamRecommendation(applicationContext)
+
+        menuBadge.text = awakeCount.toString()
+        menuHeaderSubtitle.text = "${active.name} · เปิดอยู่ $awakeCount/$totalCount จอ"
+        ramHintText.text = if (awakeCount > rec.maxRecommended) {
+            "⚠ RAM ${rec.totalRamGb}GB · แนะนำไม่เกิน ${rec.maxRecommended} จอ (เกินอาจกระตุก)"
+        } else {
+            "RAM ${rec.totalRamGb}GB · แนะนำ ${rec.minRecommended}–${rec.maxRecommended} จอ"
+        }
+        ramHintText.setTextColor(
+            if (awakeCount > rec.maxRecommended) Color.parseColor("#FDE68A")
+            else Color.parseColor("#94A3B8")
+        )
     }
 
     private fun toggleMenu() {
@@ -320,6 +536,7 @@ class MainActivity : AppCompatActivity() {
     private fun openMenu() {
         isMenuOpen = true
         renderInstancesList()
+        renderEcoControls()
         updateBadgeAndHeader()
         menuScrim.visibility = View.VISIBLE
         menuPanel.visibility = View.VISIBLE
@@ -338,8 +555,8 @@ class MainActivity : AppCompatActivity() {
         val parent = floatingMenuButton.parent as? View ?: return
         val margin = dp(12).toFloat()
         val gap = dp(10).toFloat()
-        val panelW = menuPanel.width.toFloat().takeIf { it > 0f } ?: dp(256).toFloat()
-        val panelH = menuPanel.height.toFloat().takeIf { it > 0f } ?: dp(320).toFloat()
+        val panelW = menuPanel.width.toFloat().takeIf { it > 0f } ?: dp(272).toFloat()
+        val panelH = menuPanel.height.toFloat().takeIf { it > 0f } ?: dp(420).toFloat()
 
         val bubbleCenterX = floatingMenuButton.x + floatingMenuButton.width / 2f
         val showOnRight = bubbleCenterX < parent.width / 2f
@@ -410,18 +627,16 @@ class MainActivity : AppCompatActivity() {
         closeMenu()
         enableImmersiveFullscreen()
 
-        // ถอด WebViews ทั้งหมดออกจาก Service ก่อนดึงกลับมาวางใน Activity เดิม (ไม่โหลดหน้าเว็บใหม่)
         if (FloatingBubbleService.isRunning) {
             stopService(Intent(this, FloatingBubbleService::class.java))
         }
 
-        attachAllWebViewsAndBringActiveToFront()
+        attachAllAwakeWebViewsAndBringActiveToFront()
         updateBadgeAndHeader()
     }
 
-    /** วางทุก WebView ไว้ใน webContainer พร้อมกันโดยไม่ถอดตัวที่ไม่ได้เลือกออก เพื่อกันค้าง/จอดำ */
-    private fun attachAllWebViewsAndBringActiveToFront() {
-        val pairs = WebViewHolder.getAllWebViews(applicationContext)
+    private fun attachAllAwakeWebViewsAndBringActiveToFront() {
+        val pairs = WebViewHolder.getAllAwakeWebViews(applicationContext)
         WebViewHolder.bindAllContexts(this)
 
         val fullParams = FrameLayout.LayoutParams(
@@ -429,13 +644,11 @@ class MainActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.MATCH_PARENT
         )
 
-        // แนบ curtain ถ้ายังไม่อยู่ใน container
         if (backgroundCurtain.parent !== webContainer) {
             (backgroundCurtain.parent as? ViewGroup)?.removeView(backgroundCurtain)
             webContainer.addView(backgroundCurtain, fullParams)
         }
 
-        // แนบทุก WebView เฉพาะที่ยังไม่อยู่ใน webContainer (ไม่ removeAllViews เพื่อไม่กระตุก/ไม่จอดำ)
         for ((_, webView) in pairs) {
             if (webView.parent !== webContainer) {
                 WebViewHolder.detachFromParent(webView)
@@ -449,10 +662,9 @@ class MainActivity : AppCompatActivity() {
         bringActiveInstanceToFront()
     }
 
-    /** จัดลำดับชั้น Z-Order: [inactive WebViews..., backgroundCurtain, active WebView] */
     private fun bringActiveInstanceToFront() {
         val activeId = WebViewHolder.activeInstanceId
-        val pairs = WebViewHolder.getAllWebViews(applicationContext)
+        val pairs = WebViewHolder.getAllAwakeWebViews(applicationContext)
 
         backgroundCurtain.bringToFront()
 
@@ -472,6 +684,7 @@ class MainActivity : AppCompatActivity() {
                 webView.isFocusableInTouchMode = false
             }
         }
+        WebViewHolder.applyEcoState(allInBackground = false)
         WebViewHolder.keepAllRunning()
     }
 
@@ -489,23 +702,32 @@ class MainActivity : AppCompatActivity() {
 
     private fun moveAllWebViewsToFloatingService() {
         movingToService = true
-        // ถอดทุก WebView ออกจาก Activity และคืน Context เป็น applicationContext ก่อนเริ่ม Service
         WebViewHolder.detachAllFrom(webContainer)
         WebViewHolder.bindAllContexts(applicationContext)
+        WebViewHolder.applyEcoState(allInBackground = true)
 
         val serviceIntent = Intent(this, FloatingBubbleService::class.java).apply {
             action = FloatingBubbleService.ACTION_START_BUBBLE
         }
         ContextCompat.startForegroundService(this, serviceIntent)
-
         moveTaskToBack(true)
     }
 
     override fun onPause() {
         super.onPause()
-        // สำคัญ: ห้ามเรียก webView.onPause() หรือ pauseTimers()
         if (movingToService) {
             WebViewHolder.keepAllRunning()
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        ) {
+            WebViewHolder.trimMemoryCaches(
+                includeActive = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+            )
         }
     }
 

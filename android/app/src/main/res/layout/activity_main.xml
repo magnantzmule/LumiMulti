@@ -4,7 +4,7 @@
     android:layout_height="match_parent"
     android:background="#060911">
 
-    <!-- WebView Container เต็มจอ (เก็บทุก Instance ไว้พร้อมกันโดยไม่ถอดออก) -->
+    <!-- WebView Container เต็มจอ -->
     <FrameLayout
         android:id="@+id/web_container"
         android:layout_width="match_parent"
@@ -20,10 +20,10 @@
         android:focusable="true"
         android:visibility="gone" />
 
-    <!-- เมนูลอยจัดการ Multi-Instance และควบคุมแอป -->
+    <!-- เมนูลอยจัดการ Multi-Instance และ Eco Mode -->
     <LinearLayout
         android:id="@+id/menu_panel"
-        android:layout_width="256dp"
+        android:layout_width="272dp"
         android:layout_height="wrap_content"
         android:layout_gravity="top|start"
         android:background="@drawable/bg_menu_card"
@@ -32,110 +32,245 @@
         android:padding="12dp"
         android:visibility="gone">
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/app_name"
-            android:textColor="#F8FAFC"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/txt_menu_subtitle"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:layout_marginBottom="8dp"
-            android:text="บัญชี 1 · ทำงานพร้อมกัน 1 จอ"
-            android:textColor="#93C5FD"
-            android:textSize="11sp" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="6dp"
-            android:text="@string/menu_instances_title"
-            android:textColor="#94A3B8"
-            android:textSize="11sp" />
-
         <ScrollView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:maxHeight="180dp"
             android:scrollbars="vertical">
 
             <LinearLayout
-                android:id="@+id/instances_list_container"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical" />
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/app_name"
+                    android:textColor="#F8FAFC"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/txt_menu_subtitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="บัญชี 1 · เปิดอยู่ 1/1 จอ"
+                    android:textColor="#93C5FD"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/txt_ram_hint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:layout_marginBottom="8dp"
+                    android:text="RAM --GB · แนะนำ 2–3 จอ"
+                    android:textColor="#94A3B8"
+                    android:textSize="10.5sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="6dp"
+                    android:text="@string/menu_instances_title"
+                    android:textColor="#94A3B8"
+                    android:textSize="11sp" />
+
+                <LinearLayout
+                    android:id="@+id/instances_list_container"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
+
+                <TextView
+                    android:id="@+id/btn_action_add_instance"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_menu_btn_secondary"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="@string/menu_add_instance"
+                    android:textColor="#7DD3FC"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold" />
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="10dp"
+                    android:background="#2694A3B8" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="6dp"
+                    android:text="โหมดประหยัดทรัพยากร (FPS จอเบื้องหลัง)"
+                    android:textColor="#94A3B8"
+                    android:textSize="10.5sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="34dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/btn_fps_full"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="4dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="Full"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btn_fps_20"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="4dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="20"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btn_fps_5"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="4dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="5"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btn_fps_1"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="1"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/btn_toggle_half_res"
+                    android:layout_width="match_parent"
+                    android:layout_height="34dp"
+                    android:layout_marginTop="6dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingHorizontal="10dp"
+                    android:text="ลดขนาดจอเบื้องหลัง 0.5x: เปิด"
+                    android:textSize="11.5sp" />
+
+                <TextView
+                    android:id="@+id/btn_toggle_mute_bg"
+                    android:layout_width="match_parent"
+                    android:layout_height="34dp"
+                    android:layout_marginTop="5dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingHorizontal="10dp"
+                    android:text="ปิดเสียงจอเบื้องหลังอัตโนมัติ: เปิด"
+                    android:textSize="11.5sp" />
+
+                <TextView
+                    android:id="@+id/btn_toggle_wakelock"
+                    android:layout_width="match_parent"
+                    android:layout_height="34dp"
+                    android:layout_marginTop="5dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingHorizontal="10dp"
+                    android:text="เปิด WakeLock กันหลับ: เปิด"
+                    android:textSize="11.5sp" />
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="10dp"
+                    android:background="#2694A3B8" />
+
+                <TextView
+                    android:id="@+id/btn_action_minimize"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:background="@drawable/bg_menu_btn_primary"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="@string/menu_minimize"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btn_action_refresh"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="6dp"
+                    android:background="@drawable/bg_menu_btn_secondary"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="@string/menu_refresh"
+                    android:textColor="#F1F5F9"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/btn_action_hard_reset"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="6dp"
+                    android:background="@drawable/bg_menu_btn_danger"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="@string/menu_hard_reset"
+                    android:textColor="#FECDD3"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/btn_action_view_logs"
+                    android:layout_width="match_parent"
+                    android:layout_height="36dp"
+                    android:layout_marginTop="6dp"
+                    android:background="@drawable/bg_menu_btn_secondary"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="ดู Log โหลดเกม"
+                    android:textColor="#94A3B8"
+                    android:textSize="11.5sp" />
+
+            </LinearLayout>
         </ScrollView>
-
-        <TextView
-            android:id="@+id/btn_action_add_instance"
-            android:layout_width="match_parent"
-            android:layout_height="42dp"
-            android:layout_marginTop="8dp"
-            android:background="@drawable/bg_menu_btn_secondary"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:text="@string/menu_add_instance"
-            android:textColor="#7DD3FC"
-            android:textSize="13sp"
-            android:textStyle="bold" />
-
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:layout_marginVertical="10dp"
-            android:background="#2694A3B8" />
-
-        <TextView
-            android:id="@+id/btn_action_minimize"
-            android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:background="@drawable/bg_menu_btn_primary"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center_vertical"
-            android:paddingHorizontal="14dp"
-            android:text="@string/menu_minimize"
-            android:textColor="#FFFFFF"
-            android:textSize="13.5sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/btn_action_refresh"
-            android:layout_width="match_parent"
-            android:layout_height="42dp"
-            android:layout_marginTop="6dp"
-            android:background="@drawable/bg_menu_btn_secondary"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center_vertical"
-            android:paddingHorizontal="14dp"
-            android:text="@string/menu_refresh"
-            android:textColor="#F1F5F9"
-            android:textSize="13.5sp" />
-
-        <TextView
-            android:id="@+id/btn_action_hard_reset"
-            android:layout_width="match_parent"
-            android:layout_height="42dp"
-            android:layout_marginTop="6dp"
-            android:background="@drawable/bg_menu_btn_danger"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center_vertical"
-            android:paddingHorizontal="14dp"
-            android:text="@string/menu_hard_reset"
-            android:textColor="#FECDD3"
-            android:textSize="13.5sp" />
 
     </LinearLayout>
 
-    <!-- ปุ่ม Floating Icon (Overlay Bubble) ลากย้ายได้และแตะเพื่อเปิดเมนู -->
+    <!-- ปุ่ม Floating Icon (Overlay Bubble) -->
     <FrameLayout
         android:id="@+id/btn_floating_menu"
         android:layout_width="58dp"

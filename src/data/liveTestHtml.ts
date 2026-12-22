@@ -1,7 +1,7 @@
 /**
  * Generates an interactive HTML5 canvas & script execution page loaded inside
  * each isolated persistent iframe instance so users can verify simultaneous
- * multi-instance background execution and separate session tokens.
+ * multi-instance background execution, separate session tokens, and live Eco FPS throttling.
  */
 export function buildLiveTestHtml(
   instanceId: string,
@@ -90,25 +90,26 @@ export function buildLiveTestHtml(
     }
     .metrics {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 12px;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
       border-top: 1px solid rgba(148, 163, 184, 0.14);
       border-bottom: 1px solid rgba(148, 163, 184, 0.14);
-      padding: 15px 0;
+      padding: 14px 0;
       margin-bottom: 18px;
     }
     .metric-label {
-      font-size: 11px;
+      font-size: 10.5px;
       color: #94a3b8;
       margin-bottom: 4px;
     }
     .metric-val {
       font-family: ui-monospace, SFMono-Regular, monospace;
-      font-size: 18px;
+      font-size: 17px;
       font-weight: 600;
       font-variant-numeric: tabular-nums;
       color: #f8fafc;
     }
+    .metric-val.accent { color: #7dd3fc; }
     .account-row {
       display: flex;
       gap: 8px;
@@ -175,9 +176,9 @@ export function buildLiveTestHtml(
   <canvas id="scene"></canvas>
   <div class="hud">
     <div class="panel">
-      <div class="kicker">LumiMulti · โหมดทดสอบแยกเซสชัน (${safeName})</div>
+      <div class="kicker">LumiMulti · โหมดทดสอบ Eco & แยกเซสชัน (${safeName})</div>
       <h1>${safeName} กำลังทำงานต่อเนื่อง</h1>
-      <p class="desc">ลองเพิ่ม Instance ใหม่ในเมนูลอย แล้วตั้งชื่อตัวละครแยกกัน จากนั้นสลับไปมาหรือย่อแอป — แต่ละจอจะมี Session Token แยกกันและเดินเวลาต่อไปพร้อมกัน</p>
+      <p class="desc">ลองปรับโหมด FPS เบื้องหลังในเมนูลอย แล้วสลับจอหรือย่อแอป — ตัวเลขรอบสคริปต์จะเดินครบทุกวินาทีแม้ลด FPS ภาพลง</p>
 
       <div class="account-row">
         <input id="charInput" type="text" placeholder="ตั้งชื่อบัญชี/ตัวละครของจอนี้" />
@@ -196,6 +197,10 @@ export function buildLiveTestHtml(
         <div>
           <div class="metric-label">คะแนนออโต้</div>
           <div class="metric-val" id="score">0</div>
+        </div>
+        <div>
+          <div class="metric-label">FPS จริง</div>
+          <div class="metric-val accent" id="fps">--</div>
         </div>
       </div>
 
@@ -243,13 +248,19 @@ export function buildLiveTestHtml(
 
     const canvas = document.getElementById('scene');
     const ctx = canvas.getContext('2d');
-    let w = 0, h = 0, dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let w = 0, h = 0;
+    let targetFps = 0; // 0 = Full
+    let ecoMuted = false;
+    let halfRes = false;
+    let framesThisSec = 0;
+    let lastFps = 0;
 
     function resize() {
       w = window.innerWidth;
       h = window.innerHeight;
-      canvas.width = w * dpr;
-      canvas.height = h * dpr;
+      const dpr = halfRes ? 0.5 : Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.max(160, Math.round(w * dpr));
+      canvas.height = Math.max(160, Math.round(h * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
     resize();
@@ -284,9 +295,10 @@ export function buildLiveTestHtml(
     }
 
     function playChime() {
-      if (!audioEnabled) return;
+      if (!audioEnabled || ecoMuted) return;
       try {
         if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
         const osc = audioCtx.createOscillator();
         const gain = audioCtx.createGain();
         osc.type = 'sine';
@@ -308,17 +320,41 @@ export function buildLiveTestHtml(
         elapsedMs,
         ticks,
         score,
-        token
+        token,
+        fps: lastFps
       }, '*');
     }
 
+    window.addEventListener('message', (event) => {
+      const data = event.data;
+      if (!data || data.type !== 'lumi-set-eco') return;
+      targetFps = Number(data.bgFps) || 0;
+      const nextHalf = !!data.halfRes;
+      if (nextHalf !== halfRes) {
+        halfRes = nextHalf;
+        resize();
+      }
+      ecoMuted = !!data.muteAudio;
+      if (audioCtx) {
+        if (ecoMuted && audioCtx.state === 'running') {
+          audioCtx.suspend().catch(() => {});
+        } else if (!ecoMuted && audioEnabled && audioCtx.state === 'suspended') {
+          audioCtx.resume().catch(() => {});
+        }
+      }
+    });
+
+    // Background-safe interval ticker (NOT throttled by Eco FPS!)
     setInterval(() => {
       ticks += 1;
       score += 5;
+      lastFps = framesThisSec;
+      framesThisSec = 0;
       const elapsedMs = Date.now() - startTime;
       document.getElementById('elapsed').textContent = fmt(elapsedMs);
       document.getElementById('ticks').textContent = String(ticks);
       document.getElementById('score').textContent = String(score);
+      document.getElementById('fps').textContent = String(lastFps);
       if (ticks % 2 === 0) playChime();
       postTick();
     }, 1000);
@@ -336,7 +372,17 @@ export function buildLiveTestHtml(
       if (audioEnabled) playChime();
     });
 
+    function scheduleNextFrame() {
+      if (targetFps > 0 && targetFps < 60) {
+        const delay = Math.max(16, Math.round(1000 / targetFps));
+        window.setTimeout(() => requestAnimationFrame(frame), delay);
+      } else {
+        requestAnimationFrame(frame);
+      }
+    }
+
     function frame() {
+      framesThisSec += 1;
       const cx = w / 2;
       const cy = h / 2;
       const grad = ctx.createRadialGradient(cx, cy, 40, cx, cy, Math.max(w, h) * 0.7);
@@ -365,7 +411,7 @@ export function buildLiveTestHtml(
         ctx.fill();
       }
 
-      requestAnimationFrame(frame);
+      scheduleNextFrame();
     }
     requestAnimationFrame(frame);
   </script>
