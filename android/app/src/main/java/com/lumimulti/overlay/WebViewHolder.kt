@@ -70,7 +70,7 @@ object WebViewHolder {
     private const val KEY_ECO_HALF_RES = "eco_half_res"
     private const val KEY_ECO_MUTE_AUDIO = "eco_mute_audio"
     private const val KEY_ECO_WAKELOCK = "eco_wakelock"
-    private const val MAX_LOG_LINES = 80
+    private const val MAX_LOG_LINES = 150
 
     private val instances = LinkedHashMap<String, WebInstanceMeta>()
     private val webViews = LinkedHashMap<String, WebView>()
@@ -278,6 +278,123 @@ object WebViewHolder {
                 hex.push((bytes[i] + 0x100).toString(16).slice(1));
               }
               return hex[0]+hex[1]+hex[2]+hex[3]+'-'+hex[4]+hex[5]+'-'+hex[6]+hex[7]+'-'+hex[8]+hex[9]+'-'+hex[10]+hex[11]+hex[12]+hex[13]+hex[14]+hex[15];
+            };
+          }
+
+          if (typeof AbortSignal !== 'undefined' && typeof AbortController !== 'undefined') {
+            if (typeof AbortSignal.timeout !== 'function') {
+              AbortSignal.timeout = function(ms) {
+                var ctrl = new AbortController();
+                var delay = Number(ms) || 0;
+                var timer = setTimeout(function() {
+                  var err;
+                  try {
+                    err = new DOMException('The operation timed out.', 'TimeoutError');
+                  } catch (e) {
+                    err = new Error('The operation timed out.');
+                    err.name = 'TimeoutError';
+                  }
+                  try { ctrl.abort(err); } catch (e) { ctrl.abort(); }
+                }, delay);
+                try {
+                  ctrl.signal.addEventListener('abort', function() {
+                    clearTimeout(timer);
+                  }, { once: true });
+                } catch (e) {}
+                return ctrl.signal;
+              };
+            }
+
+            if (typeof AbortSignal.abort !== 'function') {
+              AbortSignal.abort = function(reason) {
+                var ctrl = new AbortController();
+                try { ctrl.abort(reason); } catch (e) { ctrl.abort(); }
+                return ctrl.signal;
+              };
+            }
+
+            if (typeof AbortSignal.any !== 'function') {
+              AbortSignal.any = function(signals) {
+                var ctrl = new AbortController();
+                var list = Array.prototype.slice.call(signals || []);
+                for (var i = 0; i < list.length; i++) {
+                  var sig = list[i];
+                  if (!sig) continue;
+                  if (sig.aborted) {
+                    try { ctrl.abort(sig.reason); } catch (e) { ctrl.abort(); }
+                    return ctrl.signal;
+                  }
+                  try {
+                    sig.addEventListener('abort', function(ev) {
+                      if (!ctrl.signal.aborted) {
+                        var t = ev && ev.target;
+                        try { ctrl.abort(t && t.reason); } catch (e) { ctrl.abort(); }
+                      }
+                    }, { once: true });
+                  } catch (e) {}
+                }
+                return ctrl.signal;
+              };
+            }
+
+            if (AbortSignal.prototype && typeof AbortSignal.prototype.throwIfAborted !== 'function') {
+              AbortSignal.prototype.throwIfAborted = function() {
+                if (this.aborted) {
+                  throw this.reason !== undefined ? this.reason : new Error('Aborted');
+                }
+              };
+            }
+          }
+
+          if (typeof Object.groupBy !== 'function') {
+            Object.groupBy = function(items, cb) {
+              var out = Object.create(null);
+              var idx = 0;
+              var iter = Array.from(items);
+              for (var i = 0; i < iter.length; i++) {
+                var key = cb(iter[i], idx++);
+                if (!out[key]) out[key] = [];
+                out[key].push(iter[i]);
+              }
+              return out;
+            };
+          }
+
+          if (typeof Map !== 'undefined' && typeof Map.groupBy !== 'function') {
+            Map.groupBy = function(items, cb) {
+              var out = new Map();
+              var idx = 0;
+              var iter = Array.from(items);
+              for (var i = 0; i < iter.length; i++) {
+                var key = cb(iter[i], idx++);
+                if (!out.has(key)) out.set(key, []);
+                out.get(key).push(iter[i]);
+              }
+              return out;
+            };
+          }
+
+          if (typeof String.prototype.replaceAll !== 'function') {
+            Object.defineProperty(String.prototype, 'replaceAll', {
+              value: function(search, replacement) {
+                if (search instanceof RegExp) {
+                  if (!search.global) throw new TypeError('replaceAll must be called with a global RegExp');
+                  return this.replace(search, replacement);
+                }
+                return this.split(String(search)).join(String(replacement));
+              },
+              writable: true, configurable: true
+            });
+          }
+
+          if (typeof URL !== 'undefined' && typeof URL.canParse !== 'function') {
+            URL.canParse = function(url, base) {
+              try {
+                new URL(url, base);
+                return true;
+              } catch (e) {
+                return false;
+              }
             };
           }
         })();
