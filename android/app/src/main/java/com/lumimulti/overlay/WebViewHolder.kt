@@ -89,6 +89,201 @@ object WebViewHolder {
     private var prefsLoaded = false
 
     /**
+     * Polyfill สำหรับ Android System WebView รุ่นเก่า (Chromium < 98–119)
+     * ฉีดด้วย WebViewCompat.addDocumentStartJavaScript เพื่อทำงานก่อนสคริปต์แรกของเกมเสมอ
+     * โดยจะทำงานเฉพาะเมื่อเบราว์เซอร์ไม่มีฟังก์ชันนั้นจริง ๆ เท่านั้น
+     */
+    private val COMPAT_POLYFILL_JS = """
+        (function() {
+          var g = typeof globalThis !== 'undefined' ? globalThis : window;
+          if (typeof g.globalThis === 'undefined') { g.globalThis = g; }
+
+          if (typeof g.structuredClone !== 'function') {
+            function _clone(val, seen) {
+              if (val === null || typeof val !== 'object') return val;
+              if (seen.has(val)) return seen.get(val);
+
+              if (val instanceof Date) return new Date(val.getTime());
+              if (val instanceof RegExp) return new RegExp(val.source, val.flags);
+
+              if (typeof ArrayBuffer !== 'undefined' && val instanceof ArrayBuffer) {
+                return val.slice(0);
+              }
+              if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView && ArrayBuffer.isView(val)) {
+                var bufCopy = val.buffer.slice(val.byteOffset, val.byteOffset + val.byteLength);
+                if (typeof DataView !== 'undefined' && val instanceof DataView) {
+                  return new DataView(bufCopy);
+                }
+                return new val.constructor(bufCopy);
+              }
+
+              if (typeof Map !== 'undefined' && val instanceof Map) {
+                var m = new Map();
+                seen.set(val, m);
+                val.forEach(function(v, k) {
+                  m.set(_clone(k, seen), _clone(v, seen));
+                });
+                return m;
+              }
+
+              if (typeof Set !== 'undefined' && val instanceof Set) {
+                var s = new Set();
+                seen.set(val, s);
+                val.forEach(function(v) {
+                  s.add(_clone(v, seen));
+                });
+                return s;
+              }
+
+              if (Array.isArray(val)) {
+                var arr = new Array(val.length);
+                seen.set(val, arr);
+                for (var i = 0; i < val.length; i++) {
+                  if (i in val) arr[i] = _clone(val[i], seen);
+                }
+                return arr;
+              }
+
+              if (val instanceof Error) {
+                var err = new Error(val.message);
+                err.name = val.name;
+                err.stack = val.stack;
+                return err;
+              }
+
+              var out = Object.create(Object.getPrototypeOf(val) === Object.prototype ? Object.prototype : null);
+              seen.set(val, out);
+              var keys = Object.keys(val);
+              for (var j = 0; j < keys.length; j++) {
+                var key = keys[j];
+                out[key] = _clone(val[key], seen);
+              }
+              return out;
+            }
+
+            g.structuredClone = function(value) {
+              return _clone(value, new WeakMap());
+            };
+          }
+
+          if (typeof Object.hasOwn !== 'function') {
+            Object.hasOwn = function(obj, prop) {
+              return Object.prototype.hasOwnProperty.call(obj, prop);
+            };
+          }
+
+          if (typeof Array.prototype.at !== 'function') {
+            Object.defineProperty(Array.prototype, 'at', {
+              value: function(n) {
+                n = Math.trunc(n) || 0;
+                if (n < 0) n += this.length;
+                if (n < 0 || n >= this.length) return undefined;
+                return this[n];
+              },
+              writable: true, configurable: true
+            });
+          }
+
+          if (typeof String.prototype.at !== 'function') {
+            Object.defineProperty(String.prototype, 'at', {
+              value: function(n) {
+                n = Math.trunc(n) || 0;
+                if (n < 0) n += this.length;
+                if (n < 0 || n >= this.length) return undefined;
+                return this[n];
+              },
+              writable: true, configurable: true
+            });
+          }
+
+          if (typeof Array.prototype.findLast !== 'function') {
+            Object.defineProperty(Array.prototype, 'findLast', {
+              value: function(cb, thisArg) {
+                for (var i = this.length - 1; i >= 0; i--) {
+                  if (cb.call(thisArg, this[i], i, this)) return this[i];
+                }
+                return undefined;
+              },
+              writable: true, configurable: true
+            });
+          }
+
+          if (typeof Array.prototype.findLastIndex !== 'function') {
+            Object.defineProperty(Array.prototype, 'findLastIndex', {
+              value: function(cb, thisArg) {
+                for (var i = this.length - 1; i >= 0; i--) {
+                  if (cb.call(thisArg, this[i], i, this)) return i;
+                }
+                return -1;
+              },
+              writable: true, configurable: true
+            });
+          }
+
+          if (typeof Array.prototype.toSorted !== 'function') {
+            Object.defineProperty(Array.prototype, 'toSorted', {
+              value: function(cmp) { return this.slice().sort(cmp); },
+              writable: true, configurable: true
+            });
+          }
+
+          if (typeof Array.prototype.toReversed !== 'function') {
+            Object.defineProperty(Array.prototype, 'toReversed', {
+              value: function() { return this.slice().reverse(); },
+              writable: true, configurable: true
+            });
+          }
+
+          if (typeof Array.prototype.toSpliced !== 'function') {
+            Object.defineProperty(Array.prototype, 'toSpliced', {
+              value: function() {
+                var copy = this.slice();
+                copy.splice.apply(copy, arguments);
+                return copy;
+              },
+              writable: true, configurable: true
+            });
+          }
+
+          if (typeof Array.prototype.with !== 'function') {
+            Object.defineProperty(Array.prototype, 'with', {
+              value: function(index, value) {
+                var copy = this.slice();
+                var idx = Math.trunc(index) || 0;
+                if (idx < 0) idx += copy.length;
+                if (idx < 0 || idx >= copy.length) throw new RangeError('Invalid index');
+                copy[idx] = value;
+                return copy;
+              },
+              writable: true, configurable: true
+            });
+          }
+
+          if (typeof Promise !== 'undefined' && typeof Promise.withResolvers !== 'function') {
+            Promise.withResolvers = function() {
+              var resolve, reject;
+              var promise = new Promise(function(res, rej) { resolve = res; reject = rej; });
+              return { promise: promise, resolve: resolve, reject: reject };
+            };
+          }
+
+          if (g.crypto && typeof g.crypto.randomUUID !== 'function' && typeof g.crypto.getRandomValues === 'function') {
+            g.crypto.randomUUID = function() {
+              var bytes = new Uint8Array(16);
+              g.crypto.getRandomValues(bytes);
+              bytes[6] = (bytes[6] & 0x0f) | 0x40;
+              bytes[8] = (bytes[8] & 0x3f) | 0x80;
+              var hex = [];
+              for (var i = 0; i < 16; i++) {
+                hex.push((bytes[i] + 0x100).toString(16).slice(1));
+              }
+              return hex[0]+hex[1]+hex[2]+hex[3]+'-'+hex[4]+hex[5]+'-'+hex[6]+hex[7]+'-'+hex[8]+hex[9]+'-'+hex[10]+hex[11]+hex[12]+hex[13]+hex[14]+hex[15];
+            };
+          }
+        })();
+    """.trimIndent()
+
+    /**
      * สคริปต์ Eco แบบบางและปลอดภัยสูงสุด:
      * - ติดตั้งเฉพาะเมื่อหน้าโหลดเสร็จแล้ว (onPageFinished) และถูกย้ายลงเบื้องหลังเท่านั้น
      * - ไม่แตะ AudioContext constructor, HTMLMediaElement.prototype.play, setInterval, setTimeout หรือ WebSocket
@@ -494,6 +689,29 @@ object WebViewHolder {
                 }
             }
 
+            // ฉีด polyfill (structuredClone ฯลฯ) ก่อนสคริปต์แรกของหน้าเว็บเสมอ
+            val hasDocStartScript = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+            if (hasDocStartScript) {
+                try {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        this,
+                        COMPAT_POLYFILL_JS,
+                        setOf("*")
+                    )
+                    log(meta.name, "เปิดใช้ Polyfill ก่อนโหลดหน้าเว็บ")
+                } catch (e: Exception) {
+                    log(meta.name, "addDocumentStartJavaScript ล้มเหลว: ${e.message}")
+                }
+            } else {
+                log(meta.name, "WebView รุ่นเก่า (ใช้ fallback onPageStarted)")
+            }
+
+            // บันทึกเวอร์ชัน WebView เพื่อช่วยตรวจสอบถ้ายังพบ API ไม่รองรับ
+            val chromeMatch = Regex("Chrome/([\\d.]+)").find(settings.userAgentString ?: "")
+            if (chromeMatch != null) {
+                log(meta.name, "WebView Engine: Chrome ${chromeMatch.groupValues[1]}")
+            }
+
             isFocusable = true
             isFocusableInTouchMode = true
             keepScreenOn = false
@@ -501,6 +719,10 @@ object WebViewHolder {
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(webView: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(webView, url, favicon)
+                    // Fallback สำหรับ WebView รุ่นเก่าที่ไม่รองรับ DOCUMENT_START_SCRIPT
+                    if (!hasDocStartScript) {
+                        webView?.evaluateJavascript(COMPAT_POLYFILL_JS, null)
+                    }
                     log(meta.name, "เริ่มโหลด: $url")
                 }
 
