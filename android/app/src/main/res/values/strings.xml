@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">LumiMulti</string>
+    <string name="open_floating_menu">เปิดเมนู LumiMulti</string>
+    <string name="menu_instances_title">รายการบัญชี (แยกเซสชัน)</string>
+    <string name="menu_add_instance">+ เพิ่มบัญชีใหม่</string>
+    <string name="menu_minimize">ย่อแอป (ทำงานเบื้องหลัง)</string>
+    <string name="menu_refresh">รีเฟรชบัญชีนี้</string>
+    <string name="menu_hard_reset">ล้างแคชบัญชีนี้</string>
+</resources>

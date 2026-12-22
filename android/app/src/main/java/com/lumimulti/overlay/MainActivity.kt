@@ -1,0 +1,526 @@
+package com.lumimulti.overlay
+
+import android.Manifest
+import android.animation.ValueAnimator
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import kotlin.math.abs
+
+class MainActivity : AppCompatActivity() {
+
+    companion object {
+        private const val PREFS_NAME = "lumimulti_ui_prefs"
+        private const val KEY_BUBBLE_X = "menu_bubble_x"
+        private const val KEY_BUBBLE_Y = "menu_bubble_y"
+    }
+
+    private lateinit var webContainer: FrameLayout
+    private lateinit var backgroundCurtain: View
+    private lateinit var floatingMenuButton: FrameLayout
+    private lateinit var menuBadge: TextView
+    private lateinit var menuScrim: View
+    private lateinit var menuPanel: LinearLayout
+    private lateinit var menuHeaderSubtitle: TextView
+    private lateinit var instancesListContainer: LinearLayout
+
+    private var isMenuOpen = false
+    private var movingToService = false
+    private var warnedNoMultiProfile = false
+
+    private val overlayPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (Settings.canDrawOverlays(this)) {
+            moveAllWebViewsToFloatingService()
+        } else {
+            Toast.makeText(
+                this,
+                "กรุณาอนุญาตสิทธิ์แสดงทับแอปอื่นเพื่อใช้ Floating Bubble",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* อนุญาตแล้วจะเห็นแถบแจ้งเตือน Foreground Service */ }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableImmersiveFullscreen()
+        setContentView(R.layout.activity_main)
+
+        webContainer = findViewById(R.id.web_container)
+        floatingMenuButton = findViewById(R.id.btn_floating_menu)
+        menuBadge = findViewById(R.id.txt_instance_badge)
+        menuScrim = findViewById(R.id.menu_scrim)
+        menuPanel = findViewById(R.id.menu_panel)
+        menuHeaderSubtitle = findViewById(R.id.txt_menu_subtitle)
+        instancesListContainer = findViewById(R.id.instances_list_container)
+
+        // ชั้นทึบแสงที่วางคั่นระหว่าง Instance ที่ทำงานเบื้องหลัง กับ Instance ที่แสดงอยู่ด้านบนสุด
+        // ช่วยให้ทุก WebView คง visibility=VISIBLE และเรนเดอร์ต่อไม่จอดำ ไม่ค้าง แต่รับทัชเฉพาะตัวที่เลือก
+        backgroundCurtain = View(this).apply {
+            setBackgroundColor(Color.parseColor("#060911"))
+            isClickable = true
+            isFocusable = true
+        }
+
+        setupFloatingMenuButton()
+        setupMenuActions()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    isMenuOpen -> closeMenu()
+                    WebViewHolder.goBackIfPossible() -> Unit
+                    else -> requestOverlayAndMinimize()
+                }
+            }
+        })
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupFloatingMenuButton() {
+        floatingMenuButton.post {
+            restoreBubblePosition()
+        }
+
+        var initialX = 0f
+        var initialY = 0f
+        var touchX = 0f
+        var touchY = 0f
+        var moved = false
+
+        floatingMenuButton.setOnTouchListener { view, event ->
+            val parent = view.parent as? View ?: return@setOnTouchListener false
+            val maxX = (parent.width - view.width - dp(8)).coerceAtLeast(0).toFloat()
+            val maxY = (parent.height - view.height - dp(8)).coerceAtLeast(0).toFloat()
+
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = view.x
+                    initialY = view.y
+                    touchX = event.rawX
+                    touchY = event.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - touchX
+                    val dy = event.rawY - touchY
+                    if (abs(dx) > dp(6) || abs(dy) > dp(6)) {
+                        moved = true
+                        if (isMenuOpen) closeMenu()
+                    }
+                    view.x = (initialX + dx).coerceIn(dp(8).toFloat(), maxX)
+                    view.y = (initialY + dy).coerceIn(dp(8).toFloat(), maxY)
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        toggleMenu()
+                    } else {
+                        snapBubbleToEdge(view, parent.width, maxY)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (moved) {
+                        snapBubbleToEdge(view, parent.width, maxY)
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun setupMenuActions() {
+        menuScrim.setOnClickListener {
+            closeMenu()
+        }
+
+        findViewById<TextView>(R.id.btn_action_add_instance).setOnClickListener {
+            val created = WebViewHolder.createInstance(applicationContext)
+            attachAllWebViewsAndBringActiveToFront()
+            renderInstancesList()
+            updateBadgeAndHeader()
+
+            if (!WebViewHolder.isMultiProfileSupported() && !warnedNoMultiProfile) {
+                warnedNoMultiProfile = true
+                Toast.makeText(
+                    this,
+                    "กรุณาอัปเดต Android System WebView เพื่อเปิดใช้การแยกเซสชันบัญชีเต็มรูปแบบ",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                Toast.makeText(
+                    this,
+                    "เพิ่ม ${created.name} แล้ว (แยกเซสชันล็อกอินสมบูรณ์)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
+        findViewById<TextView>(R.id.btn_action_minimize).setOnClickListener {
+            closeMenu()
+            requestOverlayAndMinimize()
+        }
+
+        findViewById<TextView>(R.id.btn_action_refresh).setOnClickListener {
+            closeMenu()
+            WebViewHolder.reloadActive()
+            Toast.makeText(this, "กำลังรีเฟรชบัญชีนี้...", Toast.LENGTH_SHORT).show()
+        }
+
+        findViewById<TextView>(R.id.btn_action_hard_reset).setOnClickListener {
+            closeMenu()
+            val active = WebViewHolder.getActiveMeta(applicationContext)
+            WebViewHolder.clearCacheAndHardResetActive(applicationContext)
+            Toast.makeText(
+                this,
+                "ล้างแคชและคุกกี้เฉพาะ ${active.name} แล้ว",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun renderInstancesList() {
+        instancesListContainer.removeAllViews()
+        val list = WebViewHolder.getInstances(applicationContext)
+        val activeId = WebViewHolder.activeInstanceId
+        val canDelete = list.size > 1
+
+        list.forEachIndexed { index, meta ->
+            val isActive = meta.id == activeId
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                val lp = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(42)
+                ).apply {
+                    if (index > 0) topMargin = dp(6)
+                }
+                layoutParams = lp
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(10).toFloat()
+                    if (isActive) {
+                        setColor(Color.parseColor("#2A3B82F6"))
+                        setStroke(dp(1), Color.parseColor("#9960A5FA"))
+                    } else {
+                        setColor(Color.parseColor("#CC111827"))
+                        setStroke(dp(1), Color.parseColor("#33475569"))
+                    }
+                }
+                setPadding(dp(10), 0, dp(6), 0)
+            }
+
+            val label = TextView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                gravity = Gravity.CENTER_VERTICAL
+                text = if (isActive) "● ${meta.name} (กำลังดู)" else meta.name
+                setTextColor(
+                    if (isActive) Color.parseColor("#E0F2FE") else Color.parseColor("#CBD5E1")
+                )
+                textSize = 13f
+                if (isActive) setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setOnClickListener {
+                    if (meta.id != WebViewHolder.activeInstanceId) {
+                        WebViewHolder.setActiveInstance(applicationContext, meta.id)
+                        bringActiveInstanceToFront()
+                        updateBadgeAndHeader()
+                        Toast.makeText(
+                            this@MainActivity,
+                            "สลับไปยัง ${meta.name} (บัญชีอื่นยังรันอยู่เบื้องหลัง)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    closeMenu()
+                }
+            }
+            row.addView(label)
+
+            if (canDelete) {
+                val closeBtn = TextView(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+                    gravity = Gravity.CENTER
+                    text = "×"
+                    textSize = 16f
+                    setTextColor(Color.parseColor("#FDA4AF"))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        WebViewHolder.removeInstance(applicationContext, meta.id)
+                        attachAllWebViewsAndBringActiveToFront()
+                        renderInstancesList()
+                        updateBadgeAndHeader()
+                        Toast.makeText(
+                            this@MainActivity,
+                            "ปิด ${meta.name} แล้ว",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                row.addView(closeBtn)
+            }
+
+            instancesListContainer.addView(row)
+        }
+    }
+
+    private fun updateBadgeAndHeader() {
+        val count = WebViewHolder.getInstanceCount(applicationContext)
+        val active = WebViewHolder.getActiveMeta(applicationContext)
+        menuBadge.text = count.toString()
+        menuHeaderSubtitle.text = "${active.name} · ทำงานพร้อมกัน $count จอ"
+    }
+
+    private fun toggleMenu() {
+        if (isMenuOpen) closeMenu() else openMenu()
+    }
+
+    private fun openMenu() {
+        isMenuOpen = true
+        renderInstancesList()
+        updateBadgeAndHeader()
+        menuScrim.visibility = View.VISIBLE
+        menuPanel.visibility = View.VISIBLE
+        menuPanel.post {
+            positionMenuNearBubble()
+        }
+    }
+
+    private fun closeMenu() {
+        isMenuOpen = false
+        menuScrim.visibility = View.GONE
+        menuPanel.visibility = View.GONE
+    }
+
+    private fun positionMenuNearBubble() {
+        val parent = floatingMenuButton.parent as? View ?: return
+        val margin = dp(12).toFloat()
+        val gap = dp(10).toFloat()
+        val panelW = menuPanel.width.toFloat().takeIf { it > 0f } ?: dp(256).toFloat()
+        val panelH = menuPanel.height.toFloat().takeIf { it > 0f } ?: dp(320).toFloat()
+
+        val bubbleCenterX = floatingMenuButton.x + floatingMenuButton.width / 2f
+        val showOnRight = bubbleCenterX < parent.width / 2f
+
+        val targetX = if (showOnRight) {
+            floatingMenuButton.x + floatingMenuButton.width + gap
+        } else {
+            floatingMenuButton.x - panelW - gap
+        }
+        val maxX = (parent.width - panelW - margin).coerceAtLeast(margin)
+        val maxY = (parent.height - panelH - margin).coerceAtLeast(margin)
+
+        menuPanel.x = targetX.coerceIn(margin, maxX)
+        menuPanel.y = floatingMenuButton.y.coerceIn(margin, maxY)
+    }
+
+    private fun snapBubbleToEdge(view: View, parentWidth: Int, maxY: Float) {
+        val margin = dp(12).toFloat()
+        val targetX = if (view.x + view.width / 2f < parentWidth / 2f) {
+            margin
+        } else {
+            (parentWidth - view.width - margin).coerceAtLeast(margin)
+        }
+        val clampedY = view.y.coerceIn(margin, maxY)
+        view.y = clampedY
+
+        ValueAnimator.ofFloat(view.x, targetX).apply {
+            duration = 190
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                view.x = anim.animatedValue as Float
+            }
+            start()
+        }
+        saveBubblePosition(targetX, clampedY)
+    }
+
+    private fun restoreBubblePosition() {
+        val parent = floatingMenuButton.parent as? View ?: return
+        val margin = dp(12).toFloat()
+        val maxX = (parent.width - floatingMenuButton.width - margin).coerceAtLeast(margin)
+        val maxY = (parent.height - floatingMenuButton.height - margin).coerceAtLeast(margin)
+
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedX = prefs.getFloat(KEY_BUBBLE_X, -1f)
+        val savedY = prefs.getFloat(KEY_BUBBLE_Y, -1f)
+
+        if (savedX >= 0f && savedY >= 0f) {
+            floatingMenuButton.x = savedX.coerceIn(margin, maxX)
+            floatingMenuButton.y = savedY.coerceIn(margin, maxY)
+        } else {
+            floatingMenuButton.x = maxX
+            floatingMenuButton.y = (parent.height * 0.22f).coerceIn(dp(24).toFloat(), maxY)
+        }
+    }
+
+    private fun saveBubblePosition(x: Float, y: Float) {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat(KEY_BUBBLE_X, x)
+            .putFloat(KEY_BUBBLE_Y, y)
+            .apply()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        movingToService = false
+        closeMenu()
+        enableImmersiveFullscreen()
+
+        // ถอด WebViews ทั้งหมดออกจาก Service ก่อนดึงกลับมาวางใน Activity เดิม (ไม่โหลดหน้าเว็บใหม่)
+        if (FloatingBubbleService.isRunning) {
+            stopService(Intent(this, FloatingBubbleService::class.java))
+        }
+
+        attachAllWebViewsAndBringActiveToFront()
+        updateBadgeAndHeader()
+    }
+
+    /** วางทุก WebView ไว้ใน webContainer พร้อมกันโดยไม่ถอดตัวที่ไม่ได้เลือกออก เพื่อกันค้าง/จอดำ */
+    private fun attachAllWebViewsAndBringActiveToFront() {
+        val pairs = WebViewHolder.getAllWebViews(applicationContext)
+        WebViewHolder.bindAllContexts(this)
+
+        val fullParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+
+        // แนบ curtain ถ้ายังไม่อยู่ใน container
+        if (backgroundCurtain.parent !== webContainer) {
+            (backgroundCurtain.parent as? ViewGroup)?.removeView(backgroundCurtain)
+            webContainer.addView(backgroundCurtain, fullParams)
+        }
+
+        // แนบทุก WebView เฉพาะที่ยังไม่อยู่ใน webContainer (ไม่ removeAllViews เพื่อไม่กระตุก/ไม่จอดำ)
+        for ((_, webView) in pairs) {
+            if (webView.parent !== webContainer) {
+                WebViewHolder.detachFromParent(webView)
+                webContainer.addView(webView, fullParams)
+            }
+            webView.visibility = View.VISIBLE
+            webView.alpha = 1f
+        }
+
+        webContainer.visibility = View.VISIBLE
+        bringActiveInstanceToFront()
+    }
+
+    /** จัดลำดับชั้น Z-Order: [inactive WebViews..., backgroundCurtain, active WebView] */
+    private fun bringActiveInstanceToFront() {
+        val activeId = WebViewHolder.activeInstanceId
+        val pairs = WebViewHolder.getAllWebViews(applicationContext)
+
+        backgroundCurtain.bringToFront()
+
+        for ((meta, webView) in pairs) {
+            webView.visibility = View.VISIBLE
+            webView.alpha = 1f
+            if (meta.id == activeId) {
+                webView.isEnabled = true
+                webView.isFocusable = true
+                webView.isFocusableInTouchMode = true
+                webView.bringToFront()
+                webView.requestFocus()
+                WebViewHolder.refreshSurface(meta.id)
+            } else {
+                webView.isEnabled = false
+                webView.isFocusable = false
+                webView.isFocusableInTouchMode = false
+            }
+        }
+        WebViewHolder.keepAllRunning()
+    }
+
+    private fun requestOverlayAndMinimize() {
+        if (!Settings.canDrawOverlays(this)) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            overlayPermissionLauncher.launch(intent)
+            return
+        }
+        moveAllWebViewsToFloatingService()
+    }
+
+    private fun moveAllWebViewsToFloatingService() {
+        movingToService = true
+        // ถอดทุก WebView ออกจาก Activity และคืน Context เป็น applicationContext ก่อนเริ่ม Service
+        WebViewHolder.detachAllFrom(webContainer)
+        WebViewHolder.bindAllContexts(applicationContext)
+
+        val serviceIntent = Intent(this, FloatingBubbleService::class.java).apply {
+            action = FloatingBubbleService.ACTION_START_BUBBLE
+        }
+        ContextCompat.startForegroundService(this, serviceIntent)
+
+        moveTaskToBack(true)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // สำคัญ: ห้ามเรียก webView.onPause() หรือ pauseTimers()
+        if (movingToService) {
+            WebViewHolder.keepAllRunning()
+        }
+    }
+
+    private fun enableImmersiveFullscreen() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            hide(WindowInsetsCompat.Type.systemBars())
+            systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    }
+
+    private fun dp(value: Int): Int = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_DIP,
+        value.toFloat(),
+        resources.displayMetrics
+    ).toInt()
+}

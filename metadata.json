@@ -1,0 +1,8 @@
+{
+  "name": "LumiMulti",
+  "description": "Full-screen persistent WebView wrapper with draggable floating bubble overlay, zero-reload background mode, and exportable Android Foreground Service Kotlin source.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

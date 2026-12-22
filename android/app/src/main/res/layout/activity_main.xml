@@ -1,0 +1,172 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#060911">
+
+    <!-- WebView Container เต็มจอ (เก็บทุก Instance ไว้พร้อมกันโดยไม่ถอดออก) -->
+    <FrameLayout
+        android:id="@+id/web_container"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- พื้นหลังโปร่งแสงสำหรับแตะเพื่อปิดเมนู -->
+    <View
+        android:id="@+id/menu_scrim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#55000000"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone" />
+
+    <!-- เมนูลอยจัดการ Multi-Instance และควบคุมแอป -->
+    <LinearLayout
+        android:id="@+id/menu_panel"
+        android:layout_width="256dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:background="@drawable/bg_menu_card"
+        android:elevation="12dp"
+        android:orientation="vertical"
+        android:padding="12dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/app_name"
+            android:textColor="#F8FAFC"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txt_menu_subtitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="8dp"
+            android:text="บัญชี 1 · ทำงานพร้อมกัน 1 จอ"
+            android:textColor="#93C5FD"
+            android:textSize="11sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp"
+            android:text="@string/menu_instances_title"
+            android:textColor="#94A3B8"
+            android:textSize="11sp" />
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:maxHeight="180dp"
+            android:scrollbars="vertical">
+
+            <LinearLayout
+                android:id="@+id/instances_list_container"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </ScrollView>
+
+        <TextView
+            android:id="@+id/btn_action_add_instance"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_menu_btn_secondary"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="@string/menu_add_instance"
+            android:textColor="#7DD3FC"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginVertical="10dp"
+            android:background="#2694A3B8" />
+
+        <TextView
+            android:id="@+id/btn_action_minimize"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_menu_btn_primary"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="14dp"
+            android:text="@string/menu_minimize"
+            android:textColor="#FFFFFF"
+            android:textSize="13.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btn_action_refresh"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_menu_btn_secondary"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="14dp"
+            android:text="@string/menu_refresh"
+            android:textColor="#F1F5F9"
+            android:textSize="13.5sp" />
+
+        <TextView
+            android:id="@+id/btn_action_hard_reset"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_menu_btn_danger"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="14dp"
+            android:text="@string/menu_hard_reset"
+            android:textColor="#FECDD3"
+            android:textSize="13.5sp" />
+
+    </LinearLayout>
+
+    <!-- ปุ่ม Floating Icon (Overlay Bubble) ลากย้ายได้และแตะเพื่อเปิดเมนู -->
+    <FrameLayout
+        android:id="@+id/btn_floating_menu"
+        android:layout_width="58dp"
+        android:layout_height="58dp"
+        android:layout_gravity="top|start"
+        android:background="@drawable/bg_minimize_button"
+        android:clickable="true"
+        android:contentDescription="@string/open_floating_menu"
+        android:elevation="14dp"
+        android:focusable="true">
+
+        <ImageView
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="@string/open_floating_menu"
+            android:padding="2dp"
+            android:scaleType="centerCrop"
+            android:src="@drawable/ic_bubble_logo" />
+
+        <TextView
+            android:id="@+id/txt_instance_badge"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_gravity="bottom|end"
+            android:background="@drawable/bg_menu_btn_primary"
+            android:gravity="center"
+            android:text="1"
+            android:textColor="#FFFFFF"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+    </FrameLayout>
+
+</FrameLayout>
