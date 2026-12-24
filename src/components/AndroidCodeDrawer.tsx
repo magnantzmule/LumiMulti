@@ -100,10 +100,10 @@ export function AndroidCodeDrawer({ open, onClose }: AndroidCodeDrawerProps) {
             />
             <div className="min-w-0">
               <h2 className="text-base sm:text-lg font-semibold text-slate-100 truncate">
-                LumiMulti — Android Kotlin (Multi-Instance)
+                LumiMulti v0.1.0 — Android Kotlin (GeckoView 140)
               </h2>
               <p className="text-xs text-slate-400 mt-0.5 truncate">
-                แยกเซสชันด้วย WebKit Multi-Profile · Lumivara Online · GitHub Actions APK
+                แยกเซสชันด้วย contextId · อัปเดตผ่าน GitHub Releases · เปลี่ยนชื่อบัญชีได้
               </p>
             </div>
           </div>

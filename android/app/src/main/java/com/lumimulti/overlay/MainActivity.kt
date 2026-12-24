@@ -20,7 +20,9 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
+import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -33,6 +35,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.io.File
 import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
@@ -49,9 +52,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var menuBadge: TextView
     private lateinit var menuScrim: View
     private lateinit var menuPanel: LinearLayout
-    private lateinit var menuHeaderSubtitle: TextView
+    private lateinit var appVersionText: TextView
     private lateinit var ramHintText: TextView
-    private lateinit var engineInfoText: TextView
+    private lateinit var updateBannerBtn: TextView
+    private lateinit var updateDotView: View
     private lateinit var instancesListContainer: LinearLayout
 
     private lateinit var btnFpsFull: TextView
@@ -64,6 +68,7 @@ class MainActivity : AppCompatActivity() {
 
     private var isMenuOpen = false
     private var movingToService = false
+    private var pendingInstallApk: File? = null
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -93,10 +98,12 @@ class MainActivity : AppCompatActivity() {
         menuBadge = findViewById(R.id.txt_instance_badge)
         menuScrim = findViewById(R.id.menu_scrim)
         menuPanel = findViewById(R.id.menu_panel)
-        menuHeaderSubtitle = findViewById(R.id.txt_menu_subtitle)
+        appVersionText = findViewById(R.id.txt_app_version)
         ramHintText = findViewById(R.id.txt_ram_hint)
-        engineInfoText = findViewById(R.id.txt_webview_version)
+        updateBannerBtn = findViewById(R.id.btn_update_banner)
+        updateDotView = findViewById(R.id.view_update_dot)
         instancesListContainer = findViewById(R.id.instances_list_container)
+        appVersionText.text = "v${AppUpdater.getCurrentVersionName()}"
 
         btnFpsFull = findViewById(R.id.btn_fps_full)
         btnFps20 = findViewById(R.id.btn_fps_20)
@@ -245,6 +252,116 @@ class MainActivity : AppCompatActivity() {
             closeMenu()
             showDiagnosticLogDialog()
         }
+
+        updateBannerBtn.setOnClickListener {
+            handleUpdateBannerClick()
+        }
+    }
+
+    private fun checkForAppUpdateOnMenuOpen() {
+        AppUpdater.checkLatestRelease(force = false) { release, _ ->
+            if (isFinishing || isDestroyed) return@checkLatestRelease
+            renderUpdateBanner(release)
+        }
+    }
+
+    private fun renderUpdateBanner(release: AppReleaseInfo? = AppUpdater.latestAvailableRelease) {
+        if (release == null) {
+            updateBannerBtn.visibility = View.GONE
+            updateDotView.visibility = View.GONE
+            return
+        }
+        updateDotView.visibility = View.VISIBLE
+        updateBannerBtn.visibility = View.VISIBLE
+        if (!AppUpdater.isDownloading) {
+            updateBannerBtn.isEnabled = true
+            updateBannerBtn.text = "มีเวอร์ชันใหม่ v${release.versionName} · แตะเพื่ออัปเดต"
+        }
+    }
+
+    private fun handleUpdateBannerClick() {
+        if (AppUpdater.isDownloading) return
+        val release = AppUpdater.latestAvailableRelease ?: return
+
+        val ready = pendingInstallApk
+        if (ready != null && ready.exists() && ready.name.contains(release.versionName)) {
+            startApkInstallFlow(ready)
+            return
+        }
+
+        updateBannerBtn.isEnabled = false
+        updateBannerBtn.text = "กำลังดาวน์โหลด v${release.versionName}... 0%"
+        AppUpdater.downloadAndPrepareApk(
+            context = applicationContext,
+            release = release,
+            onProgress = { pct ->
+                if (!isFinishing && !isDestroyed) {
+                    updateBannerBtn.text = "กำลังดาวน์โหลด v${release.versionName}... $pct%"
+                }
+            },
+            onSuccess = { apkFile ->
+                if (isFinishing || isDestroyed) return@downloadAndPrepareApk
+                pendingInstallApk = apkFile
+                updateBannerBtn.isEnabled = true
+                updateBannerBtn.text = "ดาวน์โหลดเสร็จแล้ว · แตะเพื่อติดตั้ง v${release.versionName}"
+                startApkInstallFlow(apkFile)
+            },
+            onError = { err ->
+                if (isFinishing || isDestroyed) return@downloadAndPrepareApk
+                updateBannerBtn.isEnabled = true
+                updateBannerBtn.text = "มีเวอร์ชันใหม่ v${release.versionName} · ลองใหม่อีกครั้ง"
+                Toast.makeText(this, "อัปเดตไม่สำเร็จ: $err", Toast.LENGTH_LONG).show()
+            }
+        )
+    }
+
+    private fun startApkInstallFlow(apkFile: File) {
+        if (!AppUpdater.canInstallPackages(this)) {
+            Toast.makeText(
+                this,
+                "กรุณาอนุญาตให้ LumiMulti ติดตั้งแอปจากแหล่งนี้เพื่ออัปเดต",
+                Toast.LENGTH_LONG
+            ).show()
+            try {
+                startActivity(AppUpdater.createUnknownSourcesIntent(this))
+            } catch (_: Exception) {
+            }
+            return
+        }
+        val launched = AppUpdater.launchInstaller(this, apkFile)
+        if (launched) {
+            pendingInstallApk = null
+        } else {
+            Toast.makeText(this, "เปิดหน้าติดตั้งไม่สำเร็จ กรุณาลองอีกครั้ง", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showRenameAccountDialog(meta: WebInstanceMeta) {
+        val input = EditText(this).apply {
+            setText(meta.name)
+            hint = "ชื่อบัญชี"
+            setSelection(text.length)
+            setSingleLine(true)
+        }
+        val container = FrameLayout(this).apply {
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+            addView(input)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("แก้ไขชื่อบัญชี")
+            .setView(container)
+            .setPositiveButton("บันทึก") { _, _ ->
+                val nextName = input.text.toString().trim()
+                if (nextName.isNotEmpty()) {
+                    WebViewHolder.renameInstance(applicationContext, meta.id, nextName)
+                    renderInstancesList()
+                    updateBadgeAndHeader()
+                    Toast.makeText(this, "เปลี่ยนชื่อเป็น \"$nextName\" แล้ว", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("ยกเลิก", null)
+            .show()
     }
 
     private fun showDiagnosticLogDialog() {
@@ -373,7 +490,6 @@ class MainActivity : AppCompatActivity() {
 
         list.forEachIndexed { index, meta ->
             val isActive = meta.id == activeId && !meta.isSleeping
-            val canSleep = !meta.isSleeping && awakeCount > 1
 
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -409,7 +525,7 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
                 gravity = Gravity.CENTER_VERTICAL
                 text = when {
-                    meta.isSleeping -> "☾ ${meta.name} (พัก RAM)"
+                    meta.isSleeping -> "${meta.name} (พัก RAM)"
                     isActive -> "● ${meta.name} (กำลังดู)"
                     else -> meta.name
                 }
@@ -447,29 +563,19 @@ class MainActivity : AppCompatActivity() {
             }
             row.addView(label)
 
-            if (canSleep) {
-                val sleepBtn = TextView(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
-                    gravity = Gravity.CENTER
-                    text = "☾"
-                    textSize = 13f
-                    setTextColor(Color.parseColor("#FDE68A"))
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener {
-                        WebViewHolder.sleepInstance(applicationContext, meta.id)
-                        attachAllAwakeGeckoViewsAndBringActiveToFront()
-                        renderInstancesList()
-                        updateBadgeAndHeader()
-                        Toast.makeText(
-                            this@MainActivity,
-                            "พัก ${meta.name} แล้ว (คืน RAM โดยเก็บ Login ไว้)",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
+            val editBtn = ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+                setImageResource(R.drawable.ic_pencil)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(7), dp(7), dp(7), dp(7))
+                contentDescription = "แก้ไขชื่อ ${meta.name}"
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    showRenameAccountDialog(meta)
                 }
-                row.addView(sleepBtn)
             }
+            row.addView(editBtn)
 
             if (canDelete) {
                 val closeBtn = TextView(this).apply {
@@ -500,13 +606,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateBadgeAndHeader() {
-        val totalCount = WebViewHolder.getInstanceCount(applicationContext)
         val awakeCount = WebViewHolder.getAwakeInstanceCount(applicationContext)
-        val active = WebViewHolder.getActiveMeta(applicationContext)
         val rec = WebViewHolder.getRamRecommendation(applicationContext)
 
         menuBadge.text = awakeCount.toString()
-        menuHeaderSubtitle.text = "${active.name} · เปิด $awakeCount/$totalCount · แยกเซสชัน 100%"
+        appVersionText.text = "v${AppUpdater.getCurrentVersionName()}"
         ramHintText.text = if (awakeCount > rec.maxRecommended) {
             "⚠ RAM ${rec.totalRamGb}GB · แนะนำไม่เกิน ${rec.maxRecommended} จอ (เกินอาจกระตุก)"
         } else {
@@ -516,8 +620,7 @@ class MainActivity : AppCompatActivity() {
             if (awakeCount > rec.maxRecommended) Color.parseColor("#FDE68A")
             else Color.parseColor("#94A3B8")
         )
-        engineInfoText.text = "Engine: ${WebViewHolder.getEngineLabel()} · ไม่พึ่ง WebView เครื่อง"
-        engineInfoText.setTextColor(Color.parseColor("#7DD3FC"))
+        renderUpdateBanner()
     }
 
     private fun toggleMenu() {
@@ -529,6 +632,7 @@ class MainActivity : AppCompatActivity() {
         renderInstancesList()
         renderEcoControls()
         updateBadgeAndHeader()
+        checkForAppUpdateOnMenuOpen()
         menuScrim.visibility = View.VISIBLE
         menuPanel.visibility = View.VISIBLE
         menuPanel.post {
@@ -624,6 +728,11 @@ class MainActivity : AppCompatActivity() {
 
         attachAllAwakeGeckoViewsAndBringActiveToFront()
         updateBadgeAndHeader()
+
+        val ready = pendingInstallApk
+        if (ready != null && ready.exists() && AppUpdater.canInstallPackages(this)) {
+            startApkInstallFlow(ready)
+        }
     }
 
     private fun attachAllAwakeGeckoViewsAndBringActiveToFront() {

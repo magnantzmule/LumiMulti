@@ -5,7 +5,7 @@ import {
   FlaskConical,
   Globe,
   Minimize2,
-  Moon,
+  Pencil,
   Plus,
   RotateCw,
   Trash2,
@@ -14,6 +14,8 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+
+const APP_VERSION = '0.1.0';
 
 export type WebSourceMode = 'lumivara' | 'live-test' | 'custom';
 
@@ -52,7 +54,7 @@ interface QuickMenuProps {
   onUpdateEco: (next: Partial<EcoSettingsState>) => void;
   onAddInstance: (mode?: WebSourceMode) => void;
   onSwitchInstance: (id: string) => void;
-  onSleepInstance: (id: string) => void;
+  onRenameInstance: (id: string, newName: string) => void;
   onRemoveInstance: (id: string) => void;
   onMinimize: () => void;
   onReload: () => void;
@@ -108,7 +110,7 @@ export function QuickMenu({
   onUpdateEco,
   onAddInstance,
   onSwitchInstance,
-  onSleepInstance,
+  onRenameInstance,
   onRemoveInstance,
   onMinimize,
   onReload,
@@ -121,6 +123,8 @@ export function QuickMenu({
   const [open, setOpen] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
   const [urlDraft, setUrlDraft] = useState(currentUrl);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const dragRef = useRef<{
@@ -317,21 +321,26 @@ export function QuickMenu({
                   alt=""
                   className="h-6 w-6 rounded-full shrink-0 border border-sky-400/40"
                 />
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-slate-50 leading-tight truncate">
-                    LumiMulti
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-slate-50 leading-tight truncate">
+                      LumiMulti
+                    </span>
+                    <span className="font-mono text-[11px] font-semibold text-sky-300 shrink-0">
+                      v{APP_VERSION}
+                    </span>
                   </div>
                   <div
-                    className={`text-[10.5px] truncate ${
-                      overRecommended ? 'text-amber-300' : 'text-sky-300/90'
+                    className={`text-[10.5px] truncate mt-0.5 ${
+                      overRecommended ? 'text-amber-300' : 'text-slate-400'
                     }`}
                   >
                     RAM {ramInfo.totalRamGb}GB · แนะนำ {ramInfo.minRecommended}–
-                    {ramInfo.maxRecommended} จอ (เปิด {awakeCount})
+                    {ramInfo.maxRecommended} จอ
                   </div>
                 </div>
               </div>
-              <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+              <span className="hidden" aria-hidden="true">
                 {elapsedText} · #{mountCount}
               </span>
             </div>
@@ -345,7 +354,14 @@ export function QuickMenu({
               <div className="flex flex-col gap-1 max-h-36 overflow-y-auto code-scroll pr-0.5">
                 {instances.map((inst) => {
                   const active = inst.id === activeInstanceId && !inst.isSleeping;
-                  const canSleep = !inst.isSleeping && awakeCount > 1;
+                  const isEditing = editingId === inst.id;
+                  const commitRename = () => {
+                    const next = editDraft.trim();
+                    if (next) {
+                      onRenameInstance(inst.id, next);
+                    }
+                    setEditingId(null);
+                  };
                   return (
                     <div
                       key={inst.id}
@@ -357,58 +373,81 @@ export function QuickMenu({
                             : 'bg-slate-900/70 border-slate-800 hover:bg-slate-800/80'
                       }`}
                     >
+                      {isEditing ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            commitRename();
+                          }}
+                          className="flex-1 min-w-0 flex items-center gap-1"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={editDraft}
+                            onChange={(e) => setEditDraft(e.target.value)}
+                            onBlur={commitRename}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') setEditingId(null);
+                            }}
+                            aria-label="แก้ไขชื่อบัญชี"
+                            className="flex-1 min-w-0 h-6 px-2 rounded-md bg-slate-950 border border-sky-400/70 text-xs text-white focus:outline-none"
+                          />
+                        </form>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSwitchInstance(inst.id);
+                            setOpen(false);
+                          }}
+                          className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`h-2 w-2 rounded-full shrink-0 ${
+                                inst.isSleeping
+                                  ? 'bg-slate-500'
+                                  : active
+                                    ? 'bg-sky-400'
+                                    : 'bg-emerald-400/80'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <span
+                              className={`text-xs truncate ${
+                                inst.isSleeping
+                                  ? 'text-slate-400'
+                                  : active
+                                    ? 'text-white font-semibold'
+                                    : 'text-slate-200'
+                              }`}
+                            >
+                              {inst.name}
+                            </span>
+                          </div>
+                          <span className="font-mono text-[10.5px] text-slate-400 tabular-nums shrink-0">
+                            {inst.isSleeping
+                              ? '—'
+                              : inst.fps !== null && inst.ticks !== null
+                                ? `${inst.fps}fps #${inst.ticks}`
+                                : inst.elapsedText}
+                          </span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => {
-                          onSwitchInstance(inst.id);
-                          setOpen(false);
+                          setEditingId(inst.id);
+                          setEditDraft(inst.name);
                         }}
-                        className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer"
+                        title="แก้ไขชื่อบัญชี"
+                        aria-label={`แก้ไขชื่อ ${inst.name}`}
+                        className="h-6 w-6 rounded-lg text-sky-200/85 hover:text-sky-100 hover:bg-sky-500/20 flex items-center justify-center shrink-0 cursor-pointer"
                       >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className={`h-2 w-2 rounded-full shrink-0 ${
-                              inst.isSleeping
-                                ? 'bg-slate-500'
-                                : active
-                                  ? 'bg-sky-400'
-                                  : 'bg-emerald-400/80'
-                            }`}
-                            aria-hidden="true"
-                          />
-                          <span
-                            className={`text-xs truncate ${
-                              inst.isSleeping
-                                ? 'text-slate-400'
-                                : active
-                                  ? 'text-white font-semibold'
-                                  : 'text-slate-200'
-                            }`}
-                          >
-                            {inst.name}
-                            {inst.isSleeping && ' (พัก)'}
-                          </span>
-                        </div>
-                        <span className="font-mono text-[10.5px] text-slate-400 tabular-nums shrink-0">
-                          {inst.isSleeping
-                            ? 'RAM -'
-                            : inst.fps !== null && inst.ticks !== null
-                              ? `${inst.fps}fps #${inst.ticks}`
-                              : inst.elapsedText}
-                        </span>
+                        <Pencil className="h-3 w-3" aria-hidden="true" />
                       </button>
-
-                      {canSleep && (
-                        <button
-                          type="button"
-                          onClick={() => onSleepInstance(inst.id)}
-                          title="พักบัญชีนี้เพื่อคืน RAM (ไม่หลุดล็อกอิน)"
-                          aria-label={`พัก ${inst.name}`}
-                          className="h-6 w-6 rounded-lg text-amber-200/85 hover:text-amber-200 hover:bg-amber-500/20 flex items-center justify-center shrink-0 cursor-pointer"
-                        >
-                          <Moon className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      )}
 
                       {instances.length > 1 && (
                         <button

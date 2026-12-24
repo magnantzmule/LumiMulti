@@ -6,9 +6,11 @@ on:
     branches:
       - main
       - master
+    tags:
+      - 'v*'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -50,23 +52,67 @@ jobs:
             echo "dir=$DIR" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Decode permanent signing keystore (if configured)
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/lumimulti-release.jks"
+            echo "keystore_path=${RUNNER_TEMP}/lumimulti-release.jks" >> "$GITHUB_OUTPUT"
+            echo "has_signing=true" >> "$GITHUB_OUTPUT"
+            echo "Using permanent release keystore for seamless in-app updates."
+          else
+            echo "has_signing=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No release keystore secrets found — building debug APKs. Add KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD secrets for permanent install-over updates."
+          fi
+
       - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APKs (GeckoView)
+      - name: Build Signed Release APKs (GeckoView)
+        if: steps.signing.outputs.has_signing == 'true'
         working-directory: ${{ steps.project.outputs.dir }}
-        run: gradle assembleDebug --no-daemon --stacktrace
+        env:
+          KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle assembleRelease -Plumimulti.githubRepo="${{ github.repository }}" --no-daemon --stacktrace
 
-      - name: List built APKs
+      - name: Build Debug APKs (Fallback without keystore secrets)
+        if: steps.signing.outputs.has_signing != 'true'
         working-directory: ${{ steps.project.outputs.dir }}
-        run: ls -lh app/build/outputs/apk/debug/*.apk
+        run: gradle assembleDebug -Plumimulti.githubRepo="${{ github.repository }}" --no-daemon --stacktrace
+
+      - name: Collect built APKs
+        id: apks
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          if [ "${{ steps.signing.outputs.has_signing }}" = "true" ]; then
+            APK_DIR="app/build/outputs/apk/release"
+          else
+            APK_DIR="app/build/outputs/apk/debug"
+          fi
+          ls -lh "$APK_DIR"/*.apk
+          echo "apk_glob=${{ steps.project.outputs.dir }}/$APK_DIR/*.apk" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v7
         with:
           name: LumiMulti-GeckoView-apk
-          path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+          path: ${{ steps.apks.outputs.apk_glob }}
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish GitHub Release on version tag (v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.apks.outputs.apk_glob }}
+          generate_release_notes: true

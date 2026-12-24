@@ -42,41 +42,57 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical">
 
-                <TextView
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="@string/app_name"
-                    android:textColor="#F8FAFC"
-                    android:textSize="15sp"
-                    android:textStyle="bold" />
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                <TextView
-                    android:id="@+id/txt_menu_subtitle"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="บัญชี 1 · เปิดอยู่ 1/1 จอ"
-                    android:textColor="#93C5FD"
-                    android:textSize="11sp" />
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/app_name"
+                        android:textColor="#F8FAFC"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/txt_app_version"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:text="v0.1.0"
+                        android:textColor="#7DD3FC"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
 
                 <TextView
                     android:id="@+id/txt_ram_hint"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
+                    android:layout_marginBottom="8dp"
                     android:text="RAM --GB · แนะนำ 2–3 จอ"
                     android:textColor="#94A3B8"
                     android:textSize="10.5sp" />
 
                 <TextView
-                    android:id="@+id/txt_webview_version"
+                    android:id="@+id/btn_update_banner"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_height="38dp"
                     android:layout_marginBottom="8dp"
-                    android:text="Engine: GeckoView 140 (Firefox)"
-                    android:textColor="#7DD3FC"
-                    android:textSize="10.5sp" />
+                    android:background="@drawable/bg_menu_btn_primary"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="10dp"
+                    android:text="มีเวอร์ชันใหม่ · แตะเพื่ออัปเดต"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
 
                 <TextView
                     android:layout_width="match_parent"
@@ -310,6 +326,14 @@
             android:textColor="#FFFFFF"
             android:textSize="10sp"
             android:textStyle="bold" />
+
+        <View
+            android:id="@+id/view_update_dot"
+            android:layout_width="13dp"
+            android:layout_height="13dp"
+            android:layout_gravity="top|end"
+            android:background="@drawable/bg_update_dot"
+            android:visibility="gone" />
 
     </FrameLayout>
 

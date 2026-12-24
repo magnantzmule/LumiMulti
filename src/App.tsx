@@ -549,25 +549,16 @@ export default function App() {
     [instances, showToast]
   );
 
-  const handleSleepInstance = useCallback(
-    (id: string) => {
-      setInstances((prev) => {
-        const awakeOthers = prev.filter((i) => i.id !== id && !i.isSleeping);
-        if (awakeOthers.length === 0) return prev;
-        const target = prev.find((i) => i.id === id);
-        iframeRefs.current.delete(id);
-        if (activeInstanceId === id) {
-          setActiveInstanceId(awakeOthers[0].id);
-        }
-        if (target) {
-          showToast(`พัก ${target.name} แล้ว (คืน RAM โดยเก็บ Login ไว้)`);
-        }
-        return prev.map((i) =>
-          i.id === id ? { ...i, isSleeping: true, liveStats: null } : i
-        );
-      });
+  const handleRenameInstance = useCallback(
+    (id: string, newName: string) => {
+      const trimmed = newName.trim();
+      if (!trimmed) return;
+      setInstances((prev) =>
+        prev.map((i) => (i.id === id ? { ...i, name: trimmed } : i))
+      );
+      showToast(`เปลี่ยนชื่อเป็น "${trimmed}" แล้ว`);
     },
-    [activeInstanceId, showToast]
+    [showToast]
   );
 
   const handleRemoveInstance = useCallback(
@@ -1048,7 +1039,7 @@ export default function App() {
           onUpdateEco={handleUpdateEco}
           onAddInstance={handleAddInstance}
           onSwitchInstance={handleSwitchInstance}
-          onSleepInstance={handleSleepInstance}
+          onRenameInstance={handleRenameInstance}
           onRemoveInstance={handleRemoveInstance}
           onMinimize={() => setMinimized(true)}
           onReload={handleReloadActive}

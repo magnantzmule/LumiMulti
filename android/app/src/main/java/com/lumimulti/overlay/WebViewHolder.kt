@@ -364,6 +364,18 @@ object WebViewHolder {
         return updated
     }
 
+    fun renameInstance(context: Context, id: String, newName: String): Boolean {
+        ensureLoaded(context)
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return false
+        val meta = instances[id] ?: return false
+        val updated = meta.copy(name = trimmed)
+        instances[id] = updated
+        persist(context)
+        log(trimmed, "เปลี่ยนชื่อบัญชีจาก \"${meta.name}\" เป็น \"$trimmed\"")
+        return true
+    }
+
     fun sleepInstance(context: Context, id: String): Boolean {
         ensureLoaded(context)
         val meta = instances[id] ?: return false
