@@ -1,6 +1,7 @@
 <resources>
     <style name="Theme.LumiMulti" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="android:windowBackground">#060911</item>
+        <item name="android:windowFullscreen">true</item>
         <item name="android:statusBarColor">#060911</item>
         <item name="android:navigationBarColor">#060911</item>
     </style>

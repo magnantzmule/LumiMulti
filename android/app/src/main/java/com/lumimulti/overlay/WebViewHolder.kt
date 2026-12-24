@@ -180,6 +180,7 @@ object WebViewHolder {
         )
 
         val raw = prefs.getString(KEY_INSTANCES_JSON, null)
+        val loaded = ArrayList<Pair<Int, WebInstanceMeta>>()
         if (!raw.isNullOrBlank()) {
             try {
                 val arr = JSONArray(raw)
@@ -189,15 +190,27 @@ object WebViewHolder {
                     val name = obj.optString("name").trim()
                     val ctx = obj.optString("contextId").trim().ifEmpty { "lumi_$id" }
                     val url = obj.optString("url", TARGET_URL).ifBlank { TARGET_URL }
-                    val sleeping = obj.optBoolean("isSleeping", false)
                     if (id.isNotEmpty() && name.isNotEmpty()) {
-                        instances[id] = WebInstanceMeta(id, name, ctx, url, sleeping)
+                        // เปิดทุกบัญชีที่เคยเพิ่มไว้อัตโนมัติทุกครั้งที่เปิดแอปใหม่/หลังอัปเดต
+                        loaded.add(i to WebInstanceMeta(id, name, ctx, url, isSleeping = false))
                     }
                 }
             } catch (_: Exception) {
-                instances.clear()
+                loaded.clear()
             }
         }
+
+        // เรียงจากบัญชีที่เพิ่มก่อน (บน) ไปยังบัญชีที่เพิ่มถัดมา (ล่าง) เช่น บัญชี 1 -> บัญชี 2 -> บัญชี 3
+        loaded
+            .sortedWith(
+                compareBy<Pair<Int, WebInstanceMeta>>(
+                    { it.second.id.removePrefix("inst_").toIntOrNull() ?: Int.MAX_VALUE },
+                    { it.first }
+                )
+            )
+            .forEach { (_, meta) ->
+                instances[meta.id] = meta
+            }
 
         if (instances.isEmpty()) {
             val first = WebInstanceMeta(
@@ -211,19 +224,17 @@ object WebViewHolder {
             counter = 1
         }
 
-        val savedActive = prefs.getString(KEY_ACTIVE_ID, null)
-        activeInstanceId = if (savedActive != null && instances.containsKey(savedActive)) {
-            savedActive
-        } else {
-            instances.values.firstOrNull { !it.isSleeping }?.id ?: instances.keys.first()
+        val maxSavedNum = instances.keys
+            .mapNotNull { it.removePrefix("inst_").toIntOrNull() }
+            .maxOrNull() ?: 1
+        if (counter < maxSavedNum) {
+            counter = maxSavedNum
         }
 
-        instances[activeInstanceId]?.let { active ->
-            if (active.isSleeping) {
-                instances[activeInstanceId] = active.copy(isSleeping = false)
-            }
-        }
+        // เปิดแอปใหม่/หลังอัปเดตให้แสดงบัญชีแรกที่เพิ่มไว้ก่อน และโหลดบัญชีถัดไปเรียงตามลำดับเบื้องหลัง
+        activeInstanceId = instances.keys.first()
         persist(context)
+        log("Startup", "เปิดอัตโนมัติ ${instances.size} บัญชี: ${instances.values.joinToString(" -> ") { it.name }}")
     }
 
     private fun persist(context: Context) {

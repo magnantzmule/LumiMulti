@@ -112,33 +112,44 @@ function loadInitialInstances(): {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedState>;
       if (Array.isArray(parsed.items) && parsed.items.length > 0) {
-        const items: WebInstance[] = parsed.items.map((item, idx) => ({
-          id: item.id || `inst_${idx + 1}`,
-          name: item.name || `บัญชี ${idx + 1}`,
-          profileKey: item.profileKey || `lumi_profile_${idx + 1}`,
-          sourceMode:
-            item.sourceMode === 'live-test' || item.sourceMode === 'custom'
-              ? item.sourceMode
-              : 'lumivara',
-          customUrl: item.customUrl || LUMIVARA_URL,
-          reloadKey: 1,
-          cacheBust: 0,
-          sessionStart: now,
-          liveStats: null,
-          noticeDismissed: item.sourceMode !== 'lumivara',
-          isSleeping: !!item.isSleeping,
-        }));
-        const activeCandidate =
-          items.find((i) => i.id === parsed.activeId) ??
-          items.find((i) => !i.isSleeping) ??
-          items[0];
-        if (activeCandidate.isSleeping) {
-          activeCandidate.isSleeping = false;
-        }
+        const items: WebInstance[] = parsed.items
+          .map((item, idx) => ({
+            order: idx,
+            inst: {
+              id: item.id || `inst_${idx + 1}`,
+              name: item.name || `บัญชี ${idx + 1}`,
+              profileKey: item.profileKey || `lumi_profile_${idx + 1}`,
+              sourceMode:
+                item.sourceMode === 'live-test' || item.sourceMode === 'custom'
+                  ? item.sourceMode
+                  : ('lumivara' as WebSourceMode),
+              customUrl: item.customUrl || LUMIVARA_URL,
+              reloadKey: 1,
+              cacheBust: 0,
+              sessionStart: now,
+              liveStats: null,
+              noticeDismissed: item.sourceMode !== 'lumivara',
+              isSleeping: false,
+            },
+          }))
+          .sort((a, b) => {
+            const numA = parseInt(a.inst.id.replace('inst_', ''), 10);
+            const numB = parseInt(b.inst.id.replace('inst_', ''), 10);
+            const validA = Number.isFinite(numA) ? numA : Number.MAX_SAFE_INTEGER;
+            const validB = Number.isFinite(numB) ? numB : Number.MAX_SAFE_INTEGER;
+            return validA !== validB ? validA - validB : a.order - b.order;
+          })
+          .map((entry) => entry.inst);
+
+        const maxSavedNum = items.reduce((max, inst) => {
+          const n = parseInt(inst.id.replace('inst_', ''), 10);
+          return Number.isFinite(n) && n > max ? n : max;
+        }, 1);
+
         return {
           instances: items,
-          activeId: activeCandidate.id,
-          counter: Math.max(parsed.counter ?? items.length, items.length),
+          activeId: items[0].id,
+          counter: Math.max(parsed.counter ?? maxSavedNum, maxSavedNum, items.length),
         };
       }
     }

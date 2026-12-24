@@ -19,6 +19,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -32,6 +33,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -90,8 +92,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableImmersiveFullscreen()
         setContentView(R.layout.activity_main)
+        setupSystemBarSafeInsets()
+        enableImmersiveFullscreen()
 
         webContainer = findViewById(R.id.web_container)
         floatingMenuButton = findViewById(R.id.btn_floating_menu)
@@ -825,13 +828,48 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            enableImmersiveFullscreen()
+        }
+    }
+
+    private fun setupSystemBarSafeInsets() {
+        val contentRoot = findViewById<View>(android.R.id.content)
+        ViewCompat.setOnApplyWindowInsetsListener(contentRoot) { view, insets ->
+            // ถ้าเครื่อง/Emulator ยอมซ่อน Status Bar จะได้ top = 0 (เต็มจอ 100%)
+            // ถ้า Emulator บังคับแสดง Status Bar ไว้ จะดันจอเกมลงมาพอดีไม่ให้บัง UI
+            val statusTop = if (insets.isVisible(WindowInsetsCompat.Type.statusBars())) {
+                insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
+            } else {
+                0
+            }
+            val cutoutTop = insets.getInsets(WindowInsetsCompat.Type.displayCutout()).top
+            val safeTop = maxOf(statusTop, cutoutTop)
+            view.setPadding(0, safeTop, 0, 0)
+            insets
+        }
+    }
+
+    @Suppress("DEPRECATION")
     private fun enableImmersiveFullscreen() {
+        // ใช้ fitsSystemWindows = false คู่กับ FLAG_FULLSCREEN + safeTop fallback กัน Emulator บางตัวบังคับแสดง Status Bar
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         WindowInsetsControllerCompat(window, window.decorView).apply {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            )
+        ViewCompat.requestApplyInsets(window.decorView)
     }
 
     private fun dp(value: Int): Int = TypedValue.applyDimension(

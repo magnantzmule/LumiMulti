@@ -1,6 +1,6 @@
 # LumiMulti — Multi-Instance GeckoView & Eco Mode (Android Kotlin)
 
-โปรเจกต์ **LumiMulti** (เริ่มที่เวอร์ชัน **`v0.1.0`**) สำหรับเปิดเกม `https://lumivaraonline.com/` แบบหลายบัญชีพร้อมกัน โดยใช้เอนจิน **Mozilla GeckoView 140 (Firefox Engine)** ฝังในตัวแอปโดยตรง:
+โปรเจกต์ **LumiMulti** (เวอร์ชันปัจจุบัน **`v0.2.0`**) สำหรับเปิดเกม `https://lumivaraonline.com/` แบบหลายบัญชีพร้อมกัน โดยใช้เอนจิน **Mozilla GeckoView 140 (Firefox Engine)** ฝังในตัวแอปโดยตรง:
 
 ## ฟีเจอร์หลัก
 1. **ไม่พึ่ง Android System WebView ของเครื่อง/Emulator** — รองรับ CSS สมัยใหม่, WebGL2 และ JavaScript ES2024+ ครบถ้วน พร้อม `PromptDelegate` สำหรับ `<select>` dropdown และกล่องข้อความในเกม
