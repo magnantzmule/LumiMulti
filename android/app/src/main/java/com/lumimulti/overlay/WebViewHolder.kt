@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.MutableContextWrapper
 import android.graphics.Color
+import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -25,9 +26,11 @@ import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebRequestError
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 data class WebInstanceMeta(
     val id: String,
@@ -58,7 +61,12 @@ private class SessionBundle(
     var mediaSession: MediaSession? = null,
     var ecoPort: WebExtension.Port? = null,
     var currentUrl: String = meta.url,
-    var canGoBack: Boolean = false
+    var canGoBack: Boolean = false,
+    var latestSessionState: GeckoSession.SessionState? = null,
+    var stateDirty: Boolean = false,
+    var pendingStateSave: Runnable? = null,
+    var pendingColdStartReload: Boolean = false,
+    var pendingColdStartReloadTask: Runnable? = null
 )
 
 /**
@@ -85,10 +93,15 @@ object WebViewHolder {
     private const val KEY_ECO_MUTE_AUDIO = "eco_mute_audio"
     private const val KEY_ECO_WAKELOCK = "eco_wakelock"
     private const val MAX_LOG_LINES = 150
+    private const val STATE_DIR_NAME = "lumi_session_states"
+    private const val STATE_SAVE_DEBOUNCE_MS = 450L
+    private const val COLD_START_RELOAD_DELAY_MS = 1200L
 
     private val instances = LinkedHashMap<String, WebInstanceMeta>()
     private val bundles = LinkedHashMap<String, SessionBundle>()
     private val diagnosticLogs = ArrayDeque<String>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val stateIoExecutor = Executors.newSingleThreadExecutor()
 
     @Volatile
     private var runtime: GeckoRuntime? = null
@@ -259,6 +272,111 @@ object WebViewHolder {
             .apply()
     }
 
+    private fun isGameUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val lower = url.lowercase(Locale.US)
+        return lower.startsWith("https://lumivaraonline.com") ||
+            lower.startsWith("http://lumivaraonline.com")
+    }
+
+    private fun getSessionStateFile(context: Context, contextId: String): File {
+        val dir = File(context.applicationContext.filesDir, STATE_DIR_NAME)
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        val safeName = contextId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return File(dir, "$safeName.state")
+    }
+
+    private fun loadSavedSessionState(context: Context, contextId: String): GeckoSession.SessionState? {
+        return try {
+            val file = getSessionStateFile(context, contextId)
+            if (!file.exists() || !file.isFile) return null
+            val raw = file.readText(Charsets.UTF_8)
+            if (raw.isBlank() || raw == "{}") return null
+            GeckoSession.SessionState.fromString(raw)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun writeSessionStateFile(context: Context, contextId: String, serialized: String) {
+        if (serialized.isBlank() || serialized == "{}") return
+        val appContext = context.applicationContext
+        stateIoExecutor.execute {
+            try {
+                val target = getSessionStateFile(appContext, contextId)
+                val tmp = File(target.parentFile, "${target.name}.tmp")
+                tmp.writeText(serialized, Charsets.UTF_8)
+                if (target.exists()) {
+                    target.delete()
+                }
+                if (!tmp.renameTo(target)) {
+                    target.writeText(serialized, Charsets.UTF_8)
+                    tmp.delete()
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun deleteSessionStateFile(context: Context, contextId: String) {
+        val appContext = context.applicationContext
+        stateIoExecutor.execute {
+            try {
+                val target = getSessionStateFile(appContext, contextId)
+                if (target.exists()) target.delete()
+                val tmp = File(target.parentFile, "${target.name}.tmp")
+                if (tmp.exists()) tmp.delete()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun scheduleSessionStateSave(context: Context, bundle: SessionBundle) {
+        bundle.pendingStateSave?.let { mainHandler.removeCallbacks(it) }
+        val appContext = context.applicationContext
+        val task = Runnable {
+            bundle.pendingStateSave = null
+            flushBundleSessionState(appContext, bundle)
+        }
+        bundle.pendingStateSave = task
+        mainHandler.postDelayed(task, STATE_SAVE_DEBOUNCE_MS)
+    }
+
+    private fun flushBundleSessionState(context: Context, bundle: SessionBundle) {
+        bundle.pendingStateSave?.let {
+            mainHandler.removeCallbacks(it)
+            bundle.pendingStateSave = null
+        }
+        if (!bundle.stateDirty) return
+        val state = bundle.latestSessionState ?: return
+        if (bundle.currentUrl.startsWith("about:")) return
+        val serialized = try {
+            state.toString()
+        } catch (_: Exception) {
+            return
+        }
+        if (serialized.isBlank() || serialized == "{}") return
+        bundle.stateDirty = false
+        writeSessionStateFile(context, bundle.meta.contextId, serialized)
+    }
+
+    private fun cancelPendingColdStartReload(bundle: SessionBundle) {
+        bundle.pendingColdStartReload = false
+        bundle.pendingColdStartReloadTask?.let {
+            mainHandler.removeCallbacks(it)
+            bundle.pendingColdStartReloadTask = null
+        }
+    }
+
+    fun flushAllSessionStates(context: Context) {
+        val appContext = context.applicationContext
+        for (bundle in bundles.values) {
+            flushBundleSessionState(appContext, bundle)
+        }
+    }
+
     private fun getOrCreateRuntime(context: Context): GeckoRuntime {
         runtime?.let { return it }
         val appContext = context.applicationContext
@@ -394,7 +512,7 @@ object WebViewHolder {
         val awakeOthers = instances.values.filter { it.id != id && !it.isSleeping }
         if (awakeOthers.isEmpty()) return false
 
-        closeBundle(id)
+        closeBundle(context, id, saveState = true)
         instances[id] = meta.copy(isSleeping = true)
         if (activeInstanceId == id) {
             activeInstanceId = awakeOthers.first().id
@@ -409,7 +527,8 @@ object WebViewHolder {
         if (instances.size <= 1) return false
         val meta = instances.remove(id) ?: return false
 
-        closeBundle(id)
+        closeBundle(context, id, saveState = false)
+        deleteSessionStateFile(context, meta.contextId)
         // ล้างข้อมูล Cookies / Google Login / Storage เฉพาะบัญชีที่ลบออก
         try {
             runtime?.storageController?.clearDataForSessionContext(meta.contextId)
@@ -431,8 +550,17 @@ object WebViewHolder {
         return true
     }
 
-    private fun closeBundle(id: String) {
+    private fun closeBundle(context: Context? = null, id: String, saveState: Boolean = true) {
         val bundle = bundles.remove(id) ?: return
+        cancelPendingColdStartReload(bundle)
+        if (saveState && context != null) {
+            flushBundleSessionState(context, bundle)
+        } else {
+            bundle.pendingStateSave?.let {
+                mainHandler.removeCallbacks(it)
+                bundle.pendingStateSave = null
+            }
+        }
         bundle.ecoPort = null
         detachFromParent(bundle.view)
         try {
@@ -492,8 +620,43 @@ object WebViewHolder {
                     if (success) "โหลดหน้าเสร็จ: ${bundle.currentUrl}"
                     else "โหลดหน้าไม่สำเร็จ: ${bundle.currentUrl}"
                 )
+                flushBundleSessionState(appContext, bundle)
                 val isBg = meta.id != activeInstanceId || FloatingBubbleService.isRunning
                 applyEcoToBundle(bundle, isBackground = isBg)
+
+                if (success && bundle.pendingColdStartReload) {
+                    if (isGameUrl(bundle.currentUrl)) {
+                        bundle.pendingColdStartReload = false
+                        bundle.pendingColdStartReloadTask?.let { mainHandler.removeCallbacks(it) }
+                        val reloadTask = Runnable {
+                            bundle.pendingColdStartReloadTask = null
+                            if (bundles[meta.id] === bundle &&
+                                bundle.session.isOpen &&
+                                isGameUrl(bundle.currentUrl)
+                            ) {
+                                log(meta.name, "รีเฟรชอัตโนมัติหลังเปิดแอปใหม่ 1 ครั้งเพื่อให้เกมเข้าเล่นต่อเอง")
+                                try {
+                                    bundle.session.reload()
+                                } catch (_: Exception) {
+                                }
+                            }
+                        }
+                        bundle.pendingColdStartReloadTask = reloadTask
+                        mainHandler.postDelayed(reloadTask, COLD_START_RELOAD_DELAY_MS)
+                    } else if (!bundle.currentUrl.startsWith("about:")) {
+                        // หากรอบแรกอยู่ที่หน้า Google OAuth / โดเมนอื่น ให้ยกเลิกรีเฟรชอัตโนมัติเพื่อไม่ขัดจังหวะล็อกอิน
+                        cancelPendingColdStartReload(bundle)
+                    }
+                }
+            }
+
+            override fun onSessionStateChange(
+                session: GeckoSession,
+                sessionState: GeckoSession.SessionState
+            ) {
+                bundle.latestSessionState = sessionState
+                bundle.stateDirty = true
+                scheduleSessionStateSave(appContext, bundle)
             }
         }
 
@@ -550,7 +713,12 @@ object WebViewHolder {
                 try {
                     session.open(rt)
                     session.setActive(true)
-                    session.loadUri(bundle.currentUrl.ifBlank { meta.url })
+                    val stateToRestore = bundle.latestSessionState ?: loadSavedSessionState(appContext, meta.contextId)
+                    if (stateToRestore != null) {
+                        session.restoreState(stateToRestore)
+                    } else {
+                        session.loadUri(bundle.currentUrl.ifBlank { meta.url })
+                    }
                 } catch (_: Exception) {
                 }
             }
@@ -560,7 +728,12 @@ object WebViewHolder {
                 try {
                     session.open(rt)
                     session.setActive(true)
-                    session.loadUri(bundle.currentUrl.ifBlank { meta.url })
+                    val stateToRestore = bundle.latestSessionState ?: loadSavedSessionState(appContext, meta.contextId)
+                    if (stateToRestore != null) {
+                        session.restoreState(stateToRestore)
+                    } else {
+                        session.loadUri(bundle.currentUrl.ifBlank { meta.url })
+                    }
                 } catch (_: Exception) {
                 }
             }
@@ -607,10 +780,25 @@ object WebViewHolder {
 
         ecoExtension?.let { attachEcoDelegate(bundle, it) }
 
+        val savedState = loadSavedSessionState(appContext, meta.contextId)
+        bundle.pendingColdStartReload = isGameUrl(meta.url)
+
         session.open(rt)
         session.setActive(true)
         view.setSession(session)
-        session.loadUri(meta.url)
+
+        if (savedState != null) {
+            bundle.latestSessionState = savedState
+            try {
+                session.restoreState(savedState)
+                log(meta.name, "กู้คืนสถานะแท็บล่าสุด (${meta.contextId})")
+            } catch (err: Exception) {
+                log(meta.name, "กู้คืนสถานะแท็บไม่สำเร็จ โหลดหน้าใหม่แทน: ${err.message}")
+                session.loadUri(meta.url)
+            }
+        } else {
+            session.loadUri(meta.url)
+        }
 
         bundles[meta.id] = bundle
         log(meta.name, "สร้าง Session แยกอิสระ (${meta.contextId})")
@@ -1031,7 +1219,9 @@ object WebViewHolder {
     }
 
     fun reloadActive() {
-        bundles[activeInstanceId]?.session?.reload()
+        val bundle = bundles[activeInstanceId] ?: return
+        cancelPendingColdStartReload(bundle)
+        bundle.session.reload()
     }
 
     fun clearCacheAndHardResetActive(context: Context) {
@@ -1040,6 +1230,15 @@ object WebViewHolder {
         val bundle = bundles[meta.id] ?: return
         val rt = runtime ?: return
 
+        cancelPendingColdStartReload(bundle)
+        bundle.latestSessionState = null
+        bundle.stateDirty = false
+        bundle.pendingStateSave?.let {
+            mainHandler.removeCallbacks(it)
+            bundle.pendingStateSave = null
+        }
+        deleteSessionStateFile(context, meta.contextId)
+
         bundle.session.stop()
         try {
             rt.storageController.clearDataForSessionContext(meta.contextId)
@@ -1047,8 +1246,10 @@ object WebViewHolder {
         } catch (err: Exception) {
             log(meta.name, "ล้างข้อมูลไม่สำเร็จ: ${err.message}")
         }
-        bundle.view.postDelayed({
-            bundle.session.loadUri(meta.url)
+        mainHandler.postDelayed({
+            if (bundles[meta.id] === bundle && bundle.session.isOpen) {
+                bundle.session.loadUri(meta.url)
+            }
         }, 350L)
     }
 
@@ -1062,10 +1263,10 @@ object WebViewHolder {
         }
     }
 
-    fun destroyAll() {
+    fun destroyAll(context: Context? = null) {
         val ids = bundles.keys.toList()
         for (id in ids) {
-            closeBundle(id)
+            closeBundle(context, id, saveState = context != null)
         }
         bundles.clear()
     }

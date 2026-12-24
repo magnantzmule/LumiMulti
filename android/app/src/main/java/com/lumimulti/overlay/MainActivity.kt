@@ -823,9 +823,15 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        WebViewHolder.flushAllSessionStates(applicationContext)
         if (movingToService) {
             WebViewHolder.keepAllRunning()
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        WebViewHolder.flushAllSessionStates(applicationContext)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

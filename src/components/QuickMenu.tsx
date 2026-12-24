@@ -15,7 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '0.2.1';
 
 export type WebSourceMode = 'lumivara' | 'live-test' | 'custom';
 
