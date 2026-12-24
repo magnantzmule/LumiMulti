@@ -8,9 +8,16 @@ on:
       - master
     tags:
       - 'v*'
+  release:
+    types:
+      - published
 
 permissions:
   contents: write
+
+concurrency:
+  group: build-apk-${{ github.event.release.tag_name || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -111,8 +118,9 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release on version tag (v*)
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.event.release.tag_name || github.ref_name }}
           files: ${{ steps.apks.outputs.apk_glob }}
           generate_release_notes: true
