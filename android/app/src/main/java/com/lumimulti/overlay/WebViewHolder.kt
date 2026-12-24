@@ -677,22 +677,15 @@ object WebViewHolder {
         val rt = runtime ?: return
 
         bundle.session.stop()
-        rt.storageController
-            .clearDataForSessionContext(meta.contextId)
-            .accept(
-                {
-                    bundle.view.post {
-                        bundle.session.loadUri(meta.url)
-                    }
-                    log(meta.name, "ล้างแคชและคุกกี้เฉพาะ ${meta.name} แล้ว")
-                },
-                { err ->
-                    log(meta.name, "ล้างข้อมูลไม่สำเร็จ: ${err?.message}")
-                    bundle.view.post {
-                        bundle.session.loadUri(meta.url)
-                    }
-                }
-            )
+        try {
+            rt.storageController.clearDataForSessionContext(meta.contextId)
+            log(meta.name, "ล้างแคชและคุกกี้เฉพาะ ${meta.name} แล้ว")
+        } catch (err: Exception) {
+            log(meta.name, "ล้างข้อมูลไม่สำเร็จ: ${err.message}")
+        }
+        bundle.view.postDelayed({
+            bundle.session.loadUri(meta.url)
+        }, 350L)
     }
 
     fun goBackIfPossible(): Boolean {
