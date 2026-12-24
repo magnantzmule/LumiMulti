@@ -10,7 +10,6 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
-        android:name=".LumiApplication"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -23,45 +22,13 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <!-- Activity แยกโปรเซสสำหรับบัญชี 2..6 เพื่อให้ WebView แยก Cookies/Google Login ขาดจากกัน 100% -->
-        <activity
-            android:name=".Slot2Activity"
-            android:process=":slot2"
-            android:exported="false"
-            android:launchMode="singleTop"
-            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
-        <activity
-            android:name=".Slot3Activity"
-            android:process=":slot3"
-            android:exported="false"
-            android:launchMode="singleTop"
-            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
-        <activity
-            android:name=".Slot4Activity"
-            android:process=":slot4"
-            android:exported="false"
-            android:launchMode="singleTop"
-            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
-        <activity
-            android:name=".Slot5Activity"
-            android:process=":slot5"
-            android:exported="false"
-            android:launchMode="singleTop"
-            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
-        <activity
-            android:name=".Slot6Activity"
-            android:process=":slot6"
-            android:exported="false"
-            android:launchMode="singleTop"
-            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
 
         <service
             android:name=".FloatingBubbleService"
@@ -70,67 +37,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps active user-initiated multi-instance WebView sessions running continuously via a floating overlay bubble." />
-        </service>
-
-        <service
-            android:name=".Slot1KeepAliveService"
-            android:exported="false"
-            android:stopWithTask="true"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps isolated WebView session slot 1 running continuously in the background." />
-        </service>
-        <service
-            android:name=".Slot2KeepAliveService"
-            android:process=":slot2"
-            android:exported="false"
-            android:stopWithTask="true"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps isolated WebView session slot 2 running continuously in the background." />
-        </service>
-        <service
-            android:name=".Slot3KeepAliveService"
-            android:process=":slot3"
-            android:exported="false"
-            android:stopWithTask="true"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps isolated WebView session slot 3 running continuously in the background." />
-        </service>
-        <service
-            android:name=".Slot4KeepAliveService"
-            android:process=":slot4"
-            android:exported="false"
-            android:stopWithTask="true"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps isolated WebView session slot 4 running continuously in the background." />
-        </service>
-        <service
-            android:name=".Slot5KeepAliveService"
-            android:process=":slot5"
-            android:exported="false"
-            android:stopWithTask="true"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps isolated WebView session slot 5 running continuously in the background." />
-        </service>
-        <service
-            android:name=".Slot6KeepAliveService"
-            android:process=":slot6"
-            android:exported="false"
-            android:stopWithTask="true"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps isolated WebView session slot 6 running continuously in the background." />
+                android:value="Keeps active user-initiated multi-instance GeckoView sessions running continuously via a floating overlay bubble." />
         </service>
 
     </application>

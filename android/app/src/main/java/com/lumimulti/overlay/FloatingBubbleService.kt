@@ -7,7 +7,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -35,11 +34,10 @@ import kotlin.math.abs
 class FloatingBubbleService : Service() {
 
     companion object {
-        const val CHANNEL_ID = "lumimulti_webview_bg_channel"
+        const val CHANNEL_ID = "lumimulti_gecko_bg_channel"
         const val NOTIFICATION_ID = 1001
         const val ACTION_START_BUBBLE = "com.lumimulti.overlay.ACTION_START_BUBBLE"
         const val ACTION_UPDATE_ECO = "com.lumimulti.overlay.ACTION_UPDATE_ECO"
-        const val ACTION_HIDE_BUBBLE_ONLY = "com.lumimulti.overlay.ACTION_HIDE_BUBBLE_ONLY"
         const val ACTION_RESTORE_ONLY = "com.lumimulti.overlay.ACTION_RESTORE_ONLY"
         const val ACTION_CLOSE_ALL = "com.lumimulti.overlay.ACTION_CLOSE_ALL"
 
@@ -59,7 +57,7 @@ class FloatingBubbleService : Service() {
 
     private var isForegroundStarted = false
     private var isMiniPreview = false
-    private var keepWebViewAliveOnStop = true
+    private var keepSessionsAliveOnStop = true
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -73,27 +71,15 @@ class FloatingBubbleService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_HIDE_BUBBLE_ONLY -> {
-                keepWebViewAliveOnStop = true
-                removeBubbleOnly()
-                if (webHostView == null) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                }
-                return START_NOT_STICKY
-            }
             ACTION_RESTORE_ONLY -> {
-                keepWebViewAliveOnStop = true
+                keepSessionsAliveOnStop = true
                 removeOverlayViews()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_CLOSE_ALL -> {
-                keepWebViewAliveOnStop = false
-                if (WebViewHolder.isProcessIsolationMode()) {
-                    SlotBroadcast.send(applicationContext, SlotBroadcast.CMD_CLOSE_ALL)
-                }
+                keepSessionsAliveOnStop = false
                 removeOverlayViews()
                 WebViewHolder.destroyAll()
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -103,21 +89,15 @@ class FloatingBubbleService : Service() {
             ACTION_UPDATE_ECO -> {
                 syncWakeLock()
                 updateHostResolutionForMode()
-                WebViewHolder.refreshEcoFromStore(applicationContext, allInBackground = true)
+                WebViewHolder.applyEcoState(allInBackground = true)
                 return START_NOT_STICKY
             }
             else -> {
-                keepWebViewAliveOnStop = true
-                if (WebViewHolder.isProcessIsolationMode()) {
-                    try {
-                        stopService(Intent(this, Slot1KeepAliveService::class.java))
-                    } catch (_: Exception) {
-                    }
-                }
+                keepSessionsAliveOnStop = true
                 syncWakeLock()
                 startAsForeground()
-                attachAllWebViewsOffscreen()
-                WebViewHolder.refreshEcoFromStore(applicationContext, allInBackground = true)
+                attachAllGeckoViewsOffscreen()
+                WebViewHolder.applyEcoState(allInBackground = true)
                 showFloatingBubble()
             }
         }
@@ -140,16 +120,8 @@ class FloatingBubbleService : Service() {
     }
 
     private fun buildNotification(): Notification {
-        val targetClass = if (WebViewHolder.isProcessIsolationMode()) {
-            SlotRoutes.activityClassFor(
-                SlotStateStore.getActiveSlot(applicationContext, WebViewHolder.TARGET_URL)
-            )
-        } else {
-            MainActivity::class.java
-        }
-        val openAppIntent = Intent(this, targetClass).apply {
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-            putExtra("from_floating_bubble", true)
         }
         val openPending = PendingIntent.getActivity(
             this, 0, openAppIntent,
@@ -170,7 +142,7 @@ class FloatingBubbleService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("LumiMulti กำลังทำงานเบื้องหลัง")
-            .setContentText("รัน $awakeCount บัญชี · $fpsLabel · แตะเพื่อขยาย")
+            .setContentText("รัน $awakeCount บัญชี (GeckoView) · $fpsLabel · แตะเพื่อขยาย")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setLargeIcon(BitmapFactory.decodeResource(resources, R.drawable.ic_bubble_logo))
             .setOngoing(true)
@@ -187,7 +159,7 @@ class FloatingBubbleService : Service() {
                 "LumiMulti Background Service",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "คงสถานะทุก WebView Instance ให้เกมและสคริปต์ทำงานต่อเบื้องหลัง"
+                description = "คงสถานะทุก GeckoView Instance ให้เกมและสคริปต์ทำงานต่อเบื้องหลัง"
                 setShowBadge(false)
             }
             val nm = getSystemService(NotificationManager::class.java)
@@ -199,7 +171,6 @@ class FloatingBubbleService : Service() {
         val metrics = resources.displayMetrics
         val eco = WebViewHolder.getEcoSettings(applicationContext)
         return if (eco.halfResBg) {
-            // ลดขนาดลงครึ่งหนึ่ง (ลดงาน GPU fill-rate ~4x) แต่ไม่ต่ำกว่า 320px เพื่อกัน WebGL จอดำ
             Pair(
                 (metrics.widthPixels * 0.5f).toInt().coerceAtLeast(320),
                 (metrics.heightPixels * 0.5f).toInt().coerceAtLeast(320)
@@ -234,11 +205,7 @@ class FloatingBubbleService : Service() {
         windowManager.updateViewLayout(host, params)
     }
 
-    /**
-     * วางเฉพาะ WebView Instance ที่ไม่ Sleep ไว้ใน Overlay Window (ลดความละเอียด 0.5x ได้ถ้าเปิด Eco)
-     * เพื่อประหยัด GPU และคงให้ทุกบัญชีทำงานต่อเนื่องเบื้องหลังพร้อมกันโดยไม่จอดำ
-     */
-    private fun attachAllWebViewsOffscreen() {
+    private fun attachAllGeckoViewsOffscreen() {
         if (webHostView != null) {
             WebViewHolder.keepAllRunning()
             return
@@ -269,9 +236,6 @@ class FloatingBubbleService : Service() {
 
         val host = FrameLayout(this)
         val pairs = WebViewHolder.getAllAwakeWebViews(applicationContext)
-        if (pairs.isEmpty()) {
-            return
-        }
         WebViewHolder.bindAllContexts(applicationContext)
 
         val fullParams = FrameLayout.LayoutParams(
@@ -280,11 +244,11 @@ class FloatingBubbleService : Service() {
         )
 
         val activeId = WebViewHolder.activeInstanceId
-        for ((_, webView) in pairs) {
-            WebViewHolder.detachFromParent(webView)
-            host.addView(webView, fullParams)
-            webView.visibility = View.VISIBLE
-            webView.alpha = 1f
+        for ((_, geckoView) in pairs) {
+            WebViewHolder.detachFromParent(geckoView)
+            host.addView(geckoView, fullParams)
+            geckoView.visibility = View.VISIBLE
+            geckoView.alpha = 1f
         }
         pairs.firstOrNull { it.first.id == activeId }?.second?.bringToFront()
 
@@ -428,28 +392,10 @@ class FloatingBubbleService : Service() {
     }
 
     private fun restoreMainActivity() {
-        val targetClass = if (WebViewHolder.isProcessIsolationMode()) {
-            SlotRoutes.activityClassFor(
-                SlotStateStore.getActiveSlot(applicationContext, WebViewHolder.TARGET_URL)
-            )
-        } else {
-            MainActivity::class.java
-        }
-        val intent = Intent(this, targetClass).apply {
+        val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-            putExtra("from_floating_bubble", true)
         }
         startActivity(intent)
-    }
-
-    private fun removeBubbleOnly() {
-        bubbleView?.let { bubble ->
-            try {
-                if (bubble.isAttachedToWindow) windowManager.removeView(bubble)
-            } catch (_: Exception) {
-            }
-        }
-        bubbleView = null
     }
 
     private fun removeOverlayViews() {
@@ -460,8 +406,14 @@ class FloatingBubbleService : Service() {
             } catch (_: Exception) {
             }
         }
-        removeBubbleOnly()
+        bubbleView?.let { bubble ->
+            try {
+                if (bubble.isAttachedToWindow) windowManager.removeView(bubble)
+            } catch (_: Exception) {
+            }
+        }
         webHostView = null
+        bubbleView = null
     }
 
     private fun syncWakeLock() {
@@ -471,25 +423,14 @@ class FloatingBubbleService : Service() {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(
                 PowerManager.PARTIAL_WAKE_LOCK,
-                "LumiMulti::WebViewWakeLock"
+                "LumiMulti::GeckoWakeLock"
             ).apply {
                 setReferenceCounted(false)
-                acquire(4 * 60 * 60 * 1000L) // จำกัดสูงสุด 4 ชั่วโมงต่อรอบเพื่อถนอมแบต
+                acquire(4 * 60 * 60 * 1000L)
             }
         } else {
             wakeLock?.let { if (it.isHeld) it.release() }
             wakeLock = null
-        }
-    }
-
-    override fun onTrimMemory(level: Int) {
-        super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-            level == ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
-        ) {
-            WebViewHolder.trimMemoryCaches(
-                includeActive = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
-            )
         }
     }
 
@@ -500,10 +441,7 @@ class FloatingBubbleService : Service() {
     ).toInt()
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        keepWebViewAliveOnStop = false
-        if (WebViewHolder.isProcessIsolationMode()) {
-            SlotBroadcast.send(applicationContext, SlotBroadcast.CMD_CLOSE_ALL)
-        }
+        keepSessionsAliveOnStop = false
         removeOverlayViews()
         WebViewHolder.destroyAll()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -517,7 +455,7 @@ class FloatingBubbleService : Service() {
         removeOverlayViews()
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
-        if (!keepWebViewAliveOnStop) {
+        if (!keepSessionsAliveOnStop) {
             WebViewHolder.destroyAll()
         }
     }

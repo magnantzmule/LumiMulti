@@ -3,13 +3,10 @@ package com.lumimulti.overlay
 import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
-import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -38,13 +35,12 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlin.math.abs
 
-open class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val PREFS_NAME = "lumimulti_ui_prefs"
         private const val KEY_BUBBLE_X = "menu_bubble_x"
         private const val KEY_BUBBLE_Y = "menu_bubble_y"
-        private const val KEY_HIDE_WEBVIEW_WARN = "hide_webview_outdated_warn"
     }
 
     private lateinit var webContainer: FrameLayout
@@ -55,7 +51,7 @@ open class MainActivity : AppCompatActivity() {
     private lateinit var menuPanel: LinearLayout
     private lateinit var menuHeaderSubtitle: TextView
     private lateinit var ramHintText: TextView
-    private lateinit var webViewVersionText: TextView
+    private lateinit var engineInfoText: TextView
     private lateinit var instancesListContainer: LinearLayout
 
     private lateinit var btnFpsFull: TextView
@@ -68,58 +64,12 @@ open class MainActivity : AppCompatActivity() {
 
     private var isMenuOpen = false
     private var movingToService = false
-    private var warnedNoMultiProfile = false
-    private var checkedWebViewWarning = false
-    private var currentSlotNum = 1
-
-    private val slotCommandReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != SlotBroadcast.ACTION_SLOT_COMMAND) return
-            val cmd = intent.getStringExtra(SlotBroadcast.EXTRA_CMD) ?: return
-            val targetSlot = intent.getIntExtra(SlotBroadcast.EXTRA_TARGET_SLOT, -1)
-
-            when (cmd) {
-                SlotBroadcast.CMD_UPDATE_ECO -> {
-                    WebViewHolder.refreshEcoFromStore(
-                        applicationContext,
-                        allInBackground = !hasWindowFocus()
-                    )
-                    if (isMenuOpen) renderEcoControls()
-                }
-                SlotBroadcast.CMD_SLEEP -> {
-                    if (targetSlot == currentSlotNum) {
-                        WebViewHolder.destroyAll()
-                        stopMyKeepAliveService()
-                        finish()
-                    }
-                }
-                SlotBroadcast.CMD_CLOSE -> {
-                    if (targetSlot == currentSlotNum) {
-                        WebViewHolder.destroyAll()
-                        stopMyKeepAliveService()
-                        ProcessSlotHelper.wipeSlotWebViewData(applicationContext, currentSlotNum)
-                        finish()
-                        if (currentSlotNum >= 2) {
-                            window.decorView.postDelayed({
-                                android.os.Process.killProcess(android.os.Process.myPid())
-                            }, 120L)
-                        }
-                    }
-                }
-                SlotBroadcast.CMD_CLOSE_ALL -> {
-                    WebViewHolder.destroyAll()
-                    stopMyKeepAliveService()
-                    finish()
-                }
-            }
-        }
-    }
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
         if (Settings.canDrawOverlays(this)) {
-            moveAllWebViewsToFloatingService()
+            moveAllSessionsToFloatingService()
         } else {
             Toast.makeText(
                 this,
@@ -135,13 +85,6 @@ open class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        currentSlotNum = ProcessSlotHelper.currentSlot(applicationContext)
-        ContextCompat.registerReceiver(
-            this,
-            slotCommandReceiver,
-            IntentFilter(SlotBroadcast.ACTION_SLOT_COMMAND),
-            ContextCompat.RECEIVER_NOT_EXPORTED
-        )
         enableImmersiveFullscreen()
         setContentView(R.layout.activity_main)
 
@@ -152,7 +95,7 @@ open class MainActivity : AppCompatActivity() {
         menuPanel = findViewById(R.id.menu_panel)
         menuHeaderSubtitle = findViewById(R.id.txt_menu_subtitle)
         ramHintText = findViewById(R.id.txt_ram_hint)
-        webViewVersionText = findViewById(R.id.txt_webview_version)
+        engineInfoText = findViewById(R.id.txt_webview_version)
         instancesListContainer = findViewById(R.id.instances_list_container)
 
         btnFpsFull = findViewById(R.id.btn_fps_full)
@@ -257,54 +200,22 @@ open class MainActivity : AppCompatActivity() {
             val rec = WebViewHolder.getRamRecommendation(applicationContext)
             val awakeBefore = WebViewHolder.getAwakeInstanceCount(applicationContext)
             val created = WebViewHolder.createInstance(applicationContext)
-            if (created == null) {
-                Toast.makeText(
-                    this,
-                    "โหมดแยกโปรเซสเปิดได้สูงสุด ${ProcessSlotHelper.MAX_PROCESS_SLOTS} บัญชีพร้อมกัน",
-                    Toast.LENGTH_LONG
-                ).show()
-                return@setOnClickListener
-            }
-
-            if (WebViewHolder.isProcessIsolationMode()) {
-                val targetSlot = SlotRoutes.slotFromInstanceId(created.id)
-                Toast.makeText(
-                    this,
-                    "เพิ่ม ${created.name} แล้ว (แยกข้อมูลโปรเซสอิสระ 100%)",
-                    Toast.LENGTH_SHORT
-                ).show()
-                closeMenu()
-                switchToSlotProcessIfNeeded(targetSlot)
-                return@setOnClickListener
-            }
-
-            attachAllAwakeWebViewsAndBringActiveToFront()
+            attachAllAwakeGeckoViewsAndBringActiveToFront()
             renderInstancesList()
             updateBadgeAndHeader()
 
-            when {
-                !WebViewHolder.isMultiProfileSupported() && !warnedNoMultiProfile -> {
-                    warnedNoMultiProfile = true
-                    Toast.makeText(
-                        this,
-                        "Android 8 + WebView รุ่นเก่า: กรุณาอัปเดต Android System WebView เพื่อแยกบัญชี",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-                awakeBefore + 1 > rec.maxRecommended -> {
-                    Toast.makeText(
-                        this,
-                        "เพิ่ม ${created.name} แล้ว · เกินคำแนะนำ (${rec.maxRecommended} จอสำหรับ RAM ${rec.totalRamGb}GB)",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-                else -> {
-                    Toast.makeText(
-                        this,
-                        "เพิ่ม ${created.name} แล้ว (${WebViewHolder.getIsolationModeLabel()})",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
+            if (awakeBefore + 1 > rec.maxRecommended) {
+                Toast.makeText(
+                    this,
+                    "เพิ่ม ${created.name} แล้ว · เกินคำแนะนำ (${rec.maxRecommended} จอสำหรับ RAM ${rec.totalRamGb}GB)",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                Toast.makeText(
+                    this,
+                    "เพิ่ม ${created.name} แล้ว (แยกเซสชัน Google Login 100%)",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         }
 
@@ -334,93 +245,6 @@ open class MainActivity : AppCompatActivity() {
             closeMenu()
             showDiagnosticLogDialog()
         }
-
-        findViewById<TextView>(R.id.btn_action_update_webview).setOnClickListener {
-            closeMenu()
-            showWebViewUpdateDialog(allowSilence = false)
-        }
-
-        webViewVersionText.setOnClickListener {
-            closeMenu()
-            showWebViewUpdateDialog(allowSilence = false)
-        }
-    }
-
-    private fun openPlayStorePackage(packageName: String) {
-        try {
-            startActivity(
-                Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName")).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                }
-            )
-        } catch (_: Exception) {
-            try {
-                startActivity(
-                    Intent(
-                        Intent.ACTION_VIEW,
-                        Uri.parse("https://play.google.com/store/apps/details?id=$packageName")
-                    ).apply {
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                    }
-                )
-            } catch (_: Exception) {
-                Toast.makeText(this, "ไม่พบแอป Play Store หรือเบราว์เซอร์ในเครื่อง", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
-    private fun openSystemWebViewSettings() {
-        try {
-            startActivity(Intent("android.settings.WEBVIEW_SETTINGS"))
-        } catch (_: Exception) {
-            openPlayStorePackage("com.android.chrome")
-        }
-    }
-
-    private fun showWebViewUpdateDialog(allowSilence: Boolean) {
-        val info = WebViewHolder.getWebViewEngineInfo(applicationContext)
-        val statusTitle = if (info.isOutdatedForModernGame) {
-            "⚠ WebView ของเครื่องเก่าเกินไป (Chrome ${info.chromeMajor})"
-        } else {
-            "สถานะ Android System WebView"
-        }
-        val msg = buildString {
-            append("เอนจินปัจจุบัน: ${info.versionName}\n")
-            append("แพ็กเกจ: ${info.packageName}\n\n")
-            if (info.isOutdatedForModernGame) {
-                append("อาการที่เกิดจาก WebView ต่ำกว่า Chrome 112:\n")
-                append("• UI ในเกมเพี้ยน / ช่องไอเทมยืดหรือซ้อนกัน\n")
-                append("• แสงเอฟเฟกต์สกิลแดงกลมๆ แสดงผลผิดขนาดบังจอ\n\n")
-                append("วิธีแก้ถาวร:\n")
-                append("1) กดปุ่ม 'อัปเดต WebView' ด้านล่าง (ลิงก์ตรงไปยัง Android System WebView ตัวหลักของ Google ไม่ใช่ Dev/Canary)\n")
-                append("2) หาก Play Store ไม่มีปุ่มอัปเดต ให้กด 'ตั้งค่า WebView' หรืออัปเดต Google Chrome แล้วเลือกใช้ในเมนูตั้งค่า WebView ระบบ\n")
-                append("3) หากบนเครื่อง/Emulator มีเฉพาะ Dev สามารถติดตั้ง Android System WebView Dev ของ Google แล้วเลือกใช้งานได้เช่นกัน")
-            } else {
-                append("เวอร์ชันปัจจุบันรองรับ CSS, WebGL และเอฟเฟกต์เกมสมัยใหม่ได้ปกติแล้วครับ")
-            }
-        }
-
-        val builder = AlertDialog.Builder(this)
-            .setTitle(statusTitle)
-            .setMessage(msg)
-            .setPositiveButton("อัปเดต WebView") { _, _ ->
-                openPlayStorePackage("com.google.android.webview")
-            }
-            .setNeutralButton("ตั้งค่า WebView") { _, _ ->
-                openSystemWebViewSettings()
-            }
-
-        if (allowSilence) {
-            builder.setNegativeButton("ไม่ต้องเตือนอีก") { _, _ ->
-                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putBoolean(KEY_HIDE_WEBVIEW_WARN, true)
-                    .apply()
-            }
-        } else {
-            builder.setNegativeButton("ปิด", null)
-        }
-        builder.show()
     }
 
     private fun showDiagnosticLogDialog() {
@@ -438,7 +262,7 @@ open class MainActivity : AppCompatActivity() {
         scroll.addView(tv)
 
         AlertDialog.Builder(this)
-            .setTitle("Log โหลดเกม (LumiMulti)")
+            .setTitle("Log การทำงาน (LumiMulti GeckoView)")
             .setView(scroll)
             .setPositiveButton("คัดลอก") { _, _ ->
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -457,9 +281,6 @@ open class MainActivity : AppCompatActivity() {
         val applyNewSettings: (EcoSettings) -> Unit = { next ->
             WebViewHolder.updateEcoSettings(applicationContext, next)
             WebViewHolder.applyEcoState(allInBackground = false)
-            if (WebViewHolder.isProcessIsolationMode()) {
-                SlotBroadcast.send(applicationContext, SlotBroadcast.CMD_UPDATE_ECO)
-            }
             renderEcoControls()
         }
 
@@ -602,31 +423,9 @@ open class MainActivity : AppCompatActivity() {
                 textSize = 12.5f
                 if (isActive) setTypeface(typeface, android.graphics.Typeface.BOLD)
                 setOnClickListener {
-                    val targetSlot = SlotRoutes.slotFromInstanceId(meta.id)
-                    if (WebViewHolder.isProcessIsolationMode()) {
-                        if (targetSlot != currentSlotNum || meta.isSleeping) {
-                            WebViewHolder.setActiveInstance(applicationContext, meta.id)
-                            closeMenu()
-                            if (targetSlot != currentSlotNum) {
-                                switchToSlotProcessIfNeeded(targetSlot)
-                            } else {
-                                attachAllAwakeWebViewsAndBringActiveToFront()
-                                updateBadgeAndHeader()
-                            }
-                            Toast.makeText(
-                                this@MainActivity,
-                                if (meta.isSleeping) "ปลุก ${meta.name} แล้ว" else "สลับไปยัง ${meta.name}",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        } else {
-                            closeMenu()
-                        }
-                        return@setOnClickListener
-                    }
-
                     if (meta.isSleeping) {
                         WebViewHolder.setActiveInstance(applicationContext, meta.id)
-                        attachAllAwakeWebViewsAndBringActiveToFront()
+                        attachAllAwakeGeckoViewsAndBringActiveToFront()
                         updateBadgeAndHeader()
                         Toast.makeText(
                             this@MainActivity,
@@ -659,16 +458,7 @@ open class MainActivity : AppCompatActivity() {
                     isFocusable = true
                     setOnClickListener {
                         WebViewHolder.sleepInstance(applicationContext, meta.id)
-                        if (WebViewHolder.isProcessIsolationMode()) {
-                            val nextSlot = SlotRoutes.slotFromInstanceId(WebViewHolder.activeInstanceId)
-                            if (SlotRoutes.slotFromInstanceId(meta.id) == currentSlotNum) {
-                                closeMenu()
-                                switchToSlotProcessIfNeeded(nextSlot, handoffCurrent = false)
-                                finish()
-                                return@setOnClickListener
-                            }
-                        }
-                        attachAllAwakeWebViewsAndBringActiveToFront()
+                        attachAllAwakeGeckoViewsAndBringActiveToFront()
                         renderInstancesList()
                         updateBadgeAndHeader()
                         Toast.makeText(
@@ -691,16 +481,8 @@ open class MainActivity : AppCompatActivity() {
                     isClickable = true
                     isFocusable = true
                     setOnClickListener {
-                        val targetSlot = SlotRoutes.slotFromInstanceId(meta.id)
                         WebViewHolder.removeInstance(applicationContext, meta.id)
-                        if (WebViewHolder.isProcessIsolationMode() && targetSlot == currentSlotNum) {
-                            val nextSlot = SlotRoutes.slotFromInstanceId(WebViewHolder.activeInstanceId)
-                            closeMenu()
-                            switchToSlotProcessIfNeeded(nextSlot, handoffCurrent = false)
-                            finish()
-                            return@setOnClickListener
-                        }
-                        attachAllAwakeWebViewsAndBringActiveToFront()
+                        attachAllAwakeGeckoViewsAndBringActiveToFront()
                         renderInstancesList()
                         updateBadgeAndHeader()
                         Toast.makeText(
@@ -724,7 +506,7 @@ open class MainActivity : AppCompatActivity() {
         val rec = WebViewHolder.getRamRecommendation(applicationContext)
 
         menuBadge.text = awakeCount.toString()
-        menuHeaderSubtitle.text = "${active.name} · เปิด $awakeCount/$totalCount · ${WebViewHolder.getIsolationModeLabel()}"
+        menuHeaderSubtitle.text = "${active.name} · เปิด $awakeCount/$totalCount · แยกเซสชัน 100%"
         ramHintText.text = if (awakeCount > rec.maxRecommended) {
             "⚠ RAM ${rec.totalRamGb}GB · แนะนำไม่เกิน ${rec.maxRecommended} จอ (เกินอาจกระตุก)"
         } else {
@@ -734,29 +516,8 @@ open class MainActivity : AppCompatActivity() {
             if (awakeCount > rec.maxRecommended) Color.parseColor("#FDE68A")
             else Color.parseColor("#94A3B8")
         )
-
-        val info = WebViewHolder.getWebViewEngineInfo(applicationContext)
-        if (info.isOutdatedForModernGame) {
-            webViewVersionText.text = "⚠ WebView: Chrome ${info.chromeMajor} (เก่า · แตะเพื่ออัปเดต)"
-            webViewVersionText.setTextColor(Color.parseColor("#FCD34D"))
-        } else {
-            val label = if (info.chromeMajor > 0) "Chrome ${info.chromeMajor}" else info.versionName
-            webViewVersionText.text = "WebView: $label (ปกติ)"
-            webViewVersionText.setTextColor(Color.parseColor("#7DD3FC"))
-        }
-
-        if (!checkedWebViewWarning && currentSlotNum == 1 && info.isOutdatedForModernGame) {
-            checkedWebViewWarning = true
-            val silenced = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getBoolean(KEY_HIDE_WEBVIEW_WARN, false)
-            if (!silenced) {
-                webContainer.post {
-                    if (!isFinishing && !isDestroyed) {
-                        showWebViewUpdateDialog(allowSilence = true)
-                    }
-                }
-            }
-        }
+        engineInfoText.text = "Engine: ${WebViewHolder.getEngineLabel()} · ไม่พึ่ง WebView เครื่อง"
+        engineInfoText.setTextColor(Color.parseColor("#7DD3FC"))
     }
 
     private fun toggleMenu() {
@@ -851,98 +612,21 @@ open class MainActivity : AppCompatActivity() {
             .apply()
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-    }
-
     override fun onResume() {
         super.onResume()
         movingToService = false
         closeMenu()
         enableImmersiveFullscreen()
 
-        if (WebViewHolder.isProcessIsolationMode()) {
-            // ถ้าผู้ใช้กดเข้าแอปจาก Launcher แต่ล่าสุดดูอยู่บัญชีอื่น ให้เด้งไปบัญชีล่าสุดทันที
-            val activeSlot = SlotStateStore.getActiveSlot(applicationContext, WebViewHolder.TARGET_URL)
-            if (currentSlotNum == 1 && activeSlot != 1 && intent?.getBooleanExtra("from_slot_switch", false) != true) {
-                switchToSlotProcessIfNeeded(activeSlot, handoffCurrent = false)
-                return
-            }
-            WebViewHolder.setActiveInstance(
-                applicationContext,
-                SlotRoutes.instanceIdForSlot(currentSlotNum)
-            )
-        }
-
-        val returningFromBubble = FloatingBubbleService.isRunning ||
-            intent?.getBooleanExtra("from_floating_bubble", false) == true
-        val returningFromKeepAlive = SlotKeepAliveService.isRunningInCurrentProcess
-        val returningFromService = returningFromBubble || returningFromKeepAlive
-
-        if (returningFromKeepAlive) {
-            stopMyKeepAliveService()
-        }
-        if (currentSlotNum == 1 && FloatingBubbleService.isRunning) {
+        if (FloatingBubbleService.isRunning) {
             stopService(Intent(this, FloatingBubbleService::class.java))
-        } else if (currentSlotNum != 1 && WebViewHolder.isProcessIsolationMode() &&
-            intent?.getBooleanExtra("from_floating_bubble", false) == true
-        ) {
-            // ซ่อนเฉพาะไอคอน Bubble โดยคง Slot 1 ไว้ทำงานเบื้องหลังใน FloatingBubbleService
-            val hideIntent = Intent(this, FloatingBubbleService::class.java).apply {
-                action = FloatingBubbleService.ACTION_HIDE_BUBBLE_ONLY
-            }
-            try {
-                startService(hideIntent)
-            } catch (_: Exception) {
-            }
         }
-        intent?.removeExtra("from_floating_bubble")
-        intent?.removeExtra("from_slot_switch")
 
-        attachAllAwakeWebViewsAndBringActiveToFront()
-        if (returningFromService) {
-            webContainer.post {
-                WebViewHolder.notifyActiveResize()
-            }
-        }
+        attachAllAwakeGeckoViewsAndBringActiveToFront()
         updateBadgeAndHeader()
     }
 
-    private fun stopMyKeepAliveService() {
-        try {
-            stopService(Intent(this, SlotRoutes.keepAliveServiceClassFor(currentSlotNum)))
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun handoffCurrentSlotToKeepAliveService() {
-        movingToService = true
-        WebViewHolder.detachAllFrom(webContainer)
-        WebViewHolder.bindAllContexts(applicationContext)
-        WebViewHolder.applyEcoState(allInBackground = true)
-
-        val keepAliveIntent = Intent(this, SlotRoutes.keepAliveServiceClassFor(currentSlotNum)).apply {
-            action = SlotKeepAliveService.ACTION_HOLD_WEBVIEW
-        }
-        ContextCompat.startForegroundService(this, keepAliveIntent)
-    }
-
-    @Suppress("DEPRECATION")
-    private fun switchToSlotProcessIfNeeded(targetSlot: Int, handoffCurrent: Boolean = true) {
-        if (targetSlot == currentSlotNum) return
-        if (handoffCurrent) {
-            handoffCurrentSlotToKeepAliveService()
-        }
-        val targetIntent = Intent(this, SlotRoutes.activityClassFor(targetSlot)).apply {
-            flags = Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra("from_slot_switch", true)
-        }
-        startActivity(targetIntent)
-        overridePendingTransition(0, 0)
-    }
-
-    private fun attachAllAwakeWebViewsAndBringActiveToFront() {
+    private fun attachAllAwakeGeckoViewsAndBringActiveToFront() {
         val pairs = WebViewHolder.getAllAwakeWebViews(applicationContext)
         WebViewHolder.bindAllContexts(this)
 
@@ -956,13 +640,13 @@ open class MainActivity : AppCompatActivity() {
             webContainer.addView(backgroundCurtain, fullParams)
         }
 
-        for ((_, webView) in pairs) {
-            if (webView.parent !== webContainer) {
-                WebViewHolder.detachFromParent(webView)
-                webContainer.addView(webView, fullParams)
+        for ((_, geckoView) in pairs) {
+            if (geckoView.parent !== webContainer) {
+                WebViewHolder.detachFromParent(geckoView)
+                webContainer.addView(geckoView, fullParams)
             }
-            webView.visibility = View.VISIBLE
-            webView.alpha = 1f
+            geckoView.visibility = View.VISIBLE
+            geckoView.alpha = 1f
         }
 
         webContainer.visibility = View.VISIBLE
@@ -975,20 +659,20 @@ open class MainActivity : AppCompatActivity() {
 
         backgroundCurtain.bringToFront()
 
-        for ((meta, webView) in pairs) {
-            webView.visibility = View.VISIBLE
-            webView.alpha = 1f
+        for ((meta, geckoView) in pairs) {
+            geckoView.visibility = View.VISIBLE
+            geckoView.alpha = 1f
             if (meta.id == activeId) {
-                webView.isEnabled = true
-                webView.isFocusable = true
-                webView.isFocusableInTouchMode = true
-                webView.bringToFront()
-                webView.requestFocus()
+                geckoView.isEnabled = true
+                geckoView.isFocusable = true
+                geckoView.isFocusableInTouchMode = true
+                geckoView.bringToFront()
+                geckoView.requestFocus()
                 WebViewHolder.refreshSurface(meta.id)
             } else {
-                webView.isEnabled = false
-                webView.isFocusable = false
-                webView.isFocusableInTouchMode = false
+                geckoView.isEnabled = false
+                geckoView.isFocusable = false
+                geckoView.isFocusableInTouchMode = false
             }
         }
         WebViewHolder.applyEcoState(allInBackground = false)
@@ -1004,18 +688,14 @@ open class MainActivity : AppCompatActivity() {
             overlayPermissionLauncher.launch(intent)
             return
         }
-        moveAllWebViewsToFloatingService()
+        moveAllSessionsToFloatingService()
     }
 
-    private fun moveAllWebViewsToFloatingService() {
+    private fun moveAllSessionsToFloatingService() {
         movingToService = true
-        if (WebViewHolder.isProcessIsolationMode() && currentSlotNum != 1) {
-            handoffCurrentSlotToKeepAliveService()
-        } else {
-            WebViewHolder.detachAllFrom(webContainer)
-            WebViewHolder.bindAllContexts(applicationContext)
-            WebViewHolder.applyEcoState(allInBackground = true)
-        }
+        WebViewHolder.detachAllFrom(webContainer)
+        WebViewHolder.bindAllContexts(applicationContext)
+        WebViewHolder.applyEcoState(allInBackground = true)
 
         val serviceIntent = Intent(this, FloatingBubbleService::class.java).apply {
             action = FloatingBubbleService.ACTION_START_BUBBLE
@@ -1028,25 +708,6 @@ open class MainActivity : AppCompatActivity() {
         super.onPause()
         if (movingToService) {
             WebViewHolder.keepAllRunning()
-        }
-    }
-
-    override fun onDestroy() {
-        try {
-            unregisterReceiver(slotCommandReceiver)
-        } catch (_: Exception) {
-        }
-        super.onDestroy()
-    }
-
-    override fun onTrimMemory(level: Int) {
-        super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
-        ) {
-            WebViewHolder.trimMemoryCaches(
-                includeActive = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
-            )
         }
     }
 

@@ -1,0 +1,31 @@
+{
+  "manifest_version": 2,
+  "name": "LumiMulti Eco Helper",
+  "version": "1.0.0",
+  "description": "Reduces background requestAnimationFrame FPS without pausing WebSocket or game timers.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "lumimulti-eco@lumimulti.app"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "nativeMessagingFromContent",
+    "geckoViewAddons",
+    "https://lumivaraonline.com/*",
+    "http://lumivaraonline.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://lumivaraonline.com/*",
+        "http://lumivaraonline.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}
