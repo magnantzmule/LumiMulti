@@ -244,13 +244,13 @@ class FloatingBubbleService : Service() {
         )
 
         val activeId = WebViewHolder.activeInstanceId
-        for ((_, geckoView) in pairs) {
+        for ((meta, geckoView) in pairs) {
             WebViewHolder.detachFromParent(geckoView)
             host.addView(geckoView, fullParams)
             geckoView.visibility = View.VISIBLE
             geckoView.alpha = 1f
+            geckoView.translationZ = if (meta.id == activeId) 10f else 0f
         }
-        pairs.firstOrNull { it.first.id == activeId }?.second?.bringToFront()
 
         windowManager.addView(host, params)
         webHostView = host

@@ -635,41 +635,46 @@ class MainActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.MATCH_PARENT
         )
 
+        var reattachedAny = false
         if (backgroundCurtain.parent !== webContainer) {
             (backgroundCurtain.parent as? ViewGroup)?.removeView(backgroundCurtain)
             webContainer.addView(backgroundCurtain, fullParams)
         }
+        backgroundCurtain.translationZ = 4f
 
         for ((_, geckoView) in pairs) {
             if (geckoView.parent !== webContainer) {
                 WebViewHolder.detachFromParent(geckoView)
                 webContainer.addView(geckoView, fullParams)
+                reattachedAny = true
             }
             geckoView.visibility = View.VISIBLE
             geckoView.alpha = 1f
         }
 
         webContainer.visibility = View.VISIBLE
-        bringActiveInstanceToFront()
+        bringActiveInstanceToFront(forceRebind = reattachedAny)
     }
 
-    private fun bringActiveInstanceToFront() {
+    private fun bringActiveInstanceToFront(forceRebind: Boolean = true) {
         val activeId = WebViewHolder.activeInstanceId
         val pairs = WebViewHolder.getAllAwakeWebViews(applicationContext)
 
-        backgroundCurtain.bringToFront()
+        // ใช้ translationZ แทน bringToFront() เพื่อไม่ให้ TextureView ถูก detach/reorder จนภาพค้าง
+        backgroundCurtain.translationZ = 4f
 
         for ((meta, geckoView) in pairs) {
             geckoView.visibility = View.VISIBLE
             geckoView.alpha = 1f
             if (meta.id == activeId) {
+                geckoView.translationZ = 10f
                 geckoView.isEnabled = true
                 geckoView.isFocusable = true
                 geckoView.isFocusableInTouchMode = true
-                geckoView.bringToFront()
                 geckoView.requestFocus()
-                WebViewHolder.refreshSurface(meta.id)
+                WebViewHolder.refreshSurface(meta.id, forceRebind = forceRebind)
             } else {
+                geckoView.translationZ = 0f
                 geckoView.isEnabled = false
                 geckoView.isFocusable = false
                 geckoView.isFocusableInTouchMode = false

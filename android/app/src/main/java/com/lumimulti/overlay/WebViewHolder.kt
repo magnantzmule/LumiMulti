@@ -1,11 +1,18 @@
 package com.lumimulti.overlay
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.MutableContextWrapper
 import android.graphics.Color
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
@@ -573,6 +580,8 @@ object WebViewHolder {
             }
         }
 
+        session.promptDelegate = createPromptDelegate(bundle)
+
         ecoExtension?.let { attachEcoDelegate(bundle, it) }
 
         session.open(rt)
@@ -655,15 +664,347 @@ object WebViewHolder {
         }
     }
 
-    fun refreshSurface(id: String) {
+    private fun resolveActivity(context: Context): Activity? {
+        var ctx: Context? = context
+        while (ctx is ContextWrapper) {
+            if (ctx is Activity) {
+                return if (ctx.isFinishing || ctx.isDestroyed) null else ctx
+            }
+            ctx = ctx.baseContext
+        }
+        return null
+    }
+
+    private data class FlatChoiceRow(
+        val label: String,
+        val choice: GeckoSession.PromptDelegate.ChoicePrompt.Choice?,
+        val selectable: Boolean,
+        val selected: Boolean
+    )
+
+    private fun flattenChoices(
+        choices: Array<GeckoSession.PromptDelegate.ChoicePrompt.Choice>,
+        depth: Int = 0
+    ): List<FlatChoiceRow> {
+        val rows = ArrayList<FlatChoiceRow>()
+        val indent = if (depth > 0) "    ".repeat(depth) else ""
+        for (item in choices) {
+            if (item.separator) {
+                rows.add(FlatChoiceRow("──────────────", null, selectable = false, selected = false))
+                continue
+            }
+            val subItems = item.items
+            if (subItems != null && subItems.isNotEmpty()) {
+                val groupLabel = item.label.orEmpty()
+                if (groupLabel.isNotBlank()) {
+                    rows.add(FlatChoiceRow("$indent$groupLabel", null, selectable = false, selected = false))
+                }
+                rows.addAll(flattenChoices(subItems, depth + 1))
+            } else {
+                val label = "$indent${item.label.orEmpty()}"
+                rows.add(
+                    FlatChoiceRow(
+                        label = label,
+                        choice = item,
+                        selectable = !item.disabled,
+                        selected = item.selected
+                    )
+                )
+            }
+        }
+        return rows
+    }
+
+    private fun createPromptDelegate(bundle: SessionBundle): GeckoSession.PromptDelegate {
+        return object : GeckoSession.PromptDelegate {
+            override fun onChoicePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ChoicePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val activity = resolveActivity(bundle.wrapper)
+                    ?: return GeckoResult.fromValue(prompt.dismiss())
+
+                val rows = flattenChoices(prompt.choices)
+                if (rows.isEmpty()) {
+                    return GeckoResult.fromValue(prompt.dismiss())
+                }
+
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                var completed = false
+                fun finish(action: () -> GeckoSession.PromptDelegate.PromptResponse) {
+                    if (completed || prompt.isComplete) return
+                    completed = true
+                    try {
+                        result.complete(action())
+                    } catch (_: Exception) {
+                    }
+                }
+
+                val title = prompt.title?.takeIf { it.isNotBlank() }
+
+                try {
+                    if (prompt.type == GeckoSession.PromptDelegate.ChoicePrompt.Type.MULTIPLE) {
+                        val selectableRows = rows.filter { it.choice != null }
+                        val labels = selectableRows.map { it.label }.toTypedArray()
+                        val checked = BooleanArray(selectableRows.size) { idx -> selectableRows[idx].selected }
+
+                        AlertDialog.Builder(activity)
+                            .setTitle(title)
+                            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                                if (selectableRows[which].selectable) {
+                                    checked[which] = isChecked
+                                }
+                            }
+                            .setPositiveButton("ตกลง") { _, _ ->
+                                val picked = selectableRows.indices
+                                    .filter { checked[it] && selectableRows[it].choice != null }
+                                    .mapNotNull { selectableRows[it].choice }
+                                    .toTypedArray()
+                                finish { prompt.confirm(picked) }
+                            }
+                            .setNegativeButton("ยกเลิก") { _, _ ->
+                                finish { prompt.dismiss() }
+                            }
+                            .setOnCancelListener {
+                                finish { prompt.dismiss() }
+                            }
+                            .show()
+                    } else {
+                        val displayLabels = rows.map { row ->
+                            if (row.selected && row.selectable) "✓  ${row.label}" else row.label
+                        }
+                        val adapter = object : ArrayAdapter<String>(
+                            activity,
+                            android.R.layout.simple_list_item_1,
+                            displayLabels
+                        ) {
+                            override fun areAllItemsEnabled(): Boolean = false
+
+                            override fun isEnabled(position: Int): Boolean {
+                                return rows[position].selectable
+                            }
+
+                            override fun getView(
+                                position: Int,
+                                convertView: View?,
+                                parent: ViewGroup
+                            ): View {
+                                val v = super.getView(position, convertView, parent)
+                                val row = rows[position]
+                                if (v is TextView) {
+                                    v.isEnabled = row.selectable
+                                    v.alpha = when {
+                                        row.choice == null -> 0.55f
+                                        !row.selectable -> 0.45f
+                                        else -> 1f
+                                    }
+                                    if (row.selected && row.selectable) {
+                                        v.setTypeface(v.typeface, android.graphics.Typeface.BOLD)
+                                    } else if (row.choice == null) {
+                                        v.setTypeface(v.typeface, android.graphics.Typeface.BOLD)
+                                    }
+                                }
+                                return v
+                            }
+                        }
+
+                        AlertDialog.Builder(activity)
+                            .setTitle(title)
+                            .setAdapter(adapter) { dialog, which ->
+                                val choice = rows.getOrNull(which)?.choice
+                                if (choice != null && rows[which].selectable) {
+                                    dialog.dismiss()
+                                    finish { prompt.confirm(choice) }
+                                }
+                            }
+                            .setNegativeButton("ปิด") { _, _ ->
+                                finish { prompt.dismiss() }
+                            }
+                            .setOnCancelListener {
+                                finish { prompt.dismiss() }
+                            }
+                            .show()
+                    }
+                } catch (err: Exception) {
+                    log(bundle.meta.name, "เปิดเมนูตัวเลือกไม่สำเร็จ: ${err.message}")
+                    finish { prompt.dismiss() }
+                }
+
+                return result
+            }
+
+            override fun onAlertPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AlertPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val activity = resolveActivity(bundle.wrapper)
+                    ?: return GeckoResult.fromValue(prompt.dismiss())
+
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                var completed = false
+                fun finish() {
+                    if (completed || prompt.isComplete) return
+                    completed = true
+                    try {
+                        result.complete(prompt.dismiss())
+                    } catch (_: Exception) {
+                    }
+                }
+
+                try {
+                    AlertDialog.Builder(activity)
+                        .setTitle(prompt.title?.takeIf { it.isNotBlank() })
+                        .setMessage(prompt.message.orEmpty())
+                        .setPositiveButton("ตกลง") { _, _ -> finish() }
+                        .setOnCancelListener { finish() }
+                        .show()
+                } catch (_: Exception) {
+                    finish()
+                }
+                return result
+            }
+
+            override fun onButtonPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ButtonPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val activity = resolveActivity(bundle.wrapper)
+                    ?: return GeckoResult.fromValue(prompt.dismiss())
+
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                var completed = false
+                fun finish(action: () -> GeckoSession.PromptDelegate.PromptResponse) {
+                    if (completed || prompt.isComplete) return
+                    completed = true
+                    try {
+                        result.complete(action())
+                    } catch (_: Exception) {
+                    }
+                }
+
+                try {
+                    AlertDialog.Builder(activity)
+                        .setTitle(prompt.title?.takeIf { it.isNotBlank() })
+                        .setMessage(prompt.message.orEmpty())
+                        .setPositiveButton("ตกลง") { _, _ ->
+                            finish {
+                                prompt.confirm(GeckoSession.PromptDelegate.ButtonPrompt.Type.POSITIVE)
+                            }
+                        }
+                        .setNegativeButton("ยกเลิก") { _, _ ->
+                            finish {
+                                prompt.confirm(GeckoSession.PromptDelegate.ButtonPrompt.Type.NEGATIVE)
+                            }
+                        }
+                        .setOnCancelListener {
+                            finish { prompt.dismiss() }
+                        }
+                        .show()
+                } catch (_: Exception) {
+                    finish { prompt.dismiss() }
+                }
+                return result
+            }
+
+            override fun onTextPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.TextPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val activity = resolveActivity(bundle.wrapper)
+                    ?: return GeckoResult.fromValue(prompt.dismiss())
+
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                var completed = false
+                fun finish(action: () -> GeckoSession.PromptDelegate.PromptResponse) {
+                    if (completed || prompt.isComplete) return
+                    completed = true
+                    try {
+                        result.complete(action())
+                    } catch (_: Exception) {
+                    }
+                }
+
+                val input = EditText(activity).apply {
+                    setText(prompt.defaultValue.orEmpty())
+                    setSelection(text.length)
+                }
+
+                try {
+                    AlertDialog.Builder(activity)
+                        .setTitle(prompt.title?.takeIf { it.isNotBlank() })
+                        .setMessage(prompt.message?.takeIf { it.isNotBlank() })
+                        .setView(input)
+                        .setPositiveButton("ตกลง") { _, _ ->
+                            finish { prompt.confirm(input.text.toString()) }
+                        }
+                        .setNegativeButton("ยกเลิก") { _, _ ->
+                            finish { prompt.dismiss() }
+                        }
+                        .setOnCancelListener {
+                            finish { prompt.dismiss() }
+                        }
+                        .show()
+                } catch (_: Exception) {
+                    finish { prompt.dismiss() }
+                }
+                return result
+            }
+        }
+    }
+
+    /**
+     * บังคับให้ GeckoView ผูก SurfaceTexture / GeckoDisplay ใหม่บน UI thread
+     * แก้ปัญหาภาพค้างหลังสลับบัญชีหรือกลับมาจาก Floating Bubble โดยไม่รีโหลดหน้าเว็บ
+     */
+    fun rebindViewSurface(id: String) {
+        val bundle = bundles[id] ?: return
+        val doRebind = {
+            if (bundle.view.isAttachedToWindow) {
+                try {
+                    if (bundle.view.session === bundle.session) {
+                        bundle.view.releaseSession()
+                    }
+                    bundle.view.setSession(bundle.session)
+                } catch (_: Exception) {
+                }
+            }
+            try {
+                bundle.session.setActive(true)
+                bundle.session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+                bundle.session.setFocused(true)
+            } catch (_: Exception) {
+            }
+            bundle.view.visibility = View.VISIBLE
+            bundle.view.alpha = 1f
+            bundle.view.requestLayout()
+            bundle.view.invalidate()
+            bundle.view.postInvalidateOnAnimation()
+            sendEcoFpsToPort(bundle, isBackground = false)
+        }
+        if (Thread.currentThread() == Looper.getMainLooper().thread) {
+            doRebind()
+        } else {
+            bundle.view.post { doRebind() }
+        }
+    }
+
+    fun refreshSurface(id: String, forceRebind: Boolean = false) {
         val bundle = bundles[id] ?: return
         bundle.view.visibility = View.VISIBLE
         bundle.view.alpha = 1f
         bundle.view.isEnabled = true
         bundle.view.isFocusable = true
         bundle.view.isFocusableInTouchMode = true
-        bundle.view.requestLayout()
         applyEcoToBundle(bundle, isBackground = false)
+        if (forceRebind) {
+            bundle.view.post {
+                rebindViewSurface(id)
+            }
+        } else {
+            bundle.view.requestLayout()
+            bundle.view.invalidate()
+            bundle.view.postInvalidateOnAnimation()
+        }
     }
 
     fun reloadActive() {
