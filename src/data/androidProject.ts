@@ -194,8 +194,8 @@ export const ANDROID_PROJECT_FILES: AndroidProjectFile[] = [
     "path": "build.gradle.kts",
     "label": "build.gradle.kts",
     "language": "kotlin",
-    "description": "ตั้งค่า AGP 8.5.2 และ Kotlin 2.0.21 ให้รองรับ GeckoView 140",
-    "content": "plugins {\n    id(\"com.android.application\") version \"8.5.2\" apply false\n    id(\"org.jetbrains.kotlin.android\") version \"2.0.21\" apply false\n}\n"
+    "description": "ตั้งค่า AGP 8.6.1 และ Kotlin 2.0.21 ให้รองรับ GeckoView 140 และ compileSdk 35",
+    "content": "plugins {\n    id(\"com.android.application\") version \"8.6.1\" apply false\n    id(\"org.jetbrains.kotlin.android\") version \"2.0.21\" apply false\n}\n"
   },
   {
     "path": "settings.gradle.kts",
